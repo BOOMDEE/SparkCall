@@ -5,3 +5,10 @@ Project maintainer: BOOMDEE (https://github.com/BOOMDEE)
 SparkCall is licensed under the Apache License, Version 2.0. See LICENSE.
 Third-party dependencies retain their respective licenses and copyright
 notices. The SparkCall project license does not relicense those dependencies.
+
+
+ThreeUI Community — Gradient Pill Button
+Copyright (c) 2026 Meng To
+MIT License. Source: https://github.com/MengTo/threeui/blob/main/src/shaders/neuform-isolated/sources/gradient-pill-button.html
+Component browse entry: https://threeui.com/ui-elements/rectangle-buttons/gradient-pill-button
+The SparkCall adaptation is apps/web/src/components/ThreeUiGradientPillButton.tsx with styles in apps/web/src/styles/index.css.

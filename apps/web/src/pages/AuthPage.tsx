@@ -7,6 +7,7 @@ import { LanguageSwitcher } from "../components/LanguageSwitcher";
 import { BrandLink } from "../components/BrandLink";
 import { SiteFooter } from "../components/SiteFooter";
 import { Button, Field, Notice } from "../components/ui";
+import { ThreeUiGradientPillButton } from "../components/ThreeUiGradientPillButton";
 import { useSiteConfiguration } from "../contexts/SiteConfiguration";
 
 export default function AuthPage({ mode }: { mode: "login" | "register" }) {
@@ -121,10 +122,9 @@ export default function AuthPage({ mode }: { mode: "login" | "register" }) {
                   onChange={(event) => setPassword(event.target.value)}
                 />
                 {!isLogin && <p id="password-hint" className="-mt-2 text-xs leading-5 text-neutral-500">{t("fields.passwordHint")}</p>}
-                <Button type="submit" disabled={busy} className="w-full">
+                <ThreeUiGradientPillButton type="submit" disabled={busy} className="w-full">
                   {busy ? t("actions.waiting") : t(`${copy}.submit`)}
-                  {!busy && <ArrowRight size={15} aria-hidden="true" />}
-                </Button>
+                </ThreeUiGradientPillButton>
               </form>
               <p className="mt-5 border-t border-neutral-200 pt-5 text-center text-sm text-neutral-500 dark:border-neutral-800">
                 {t(`${copy}.switchPrompt`)}{" "}
