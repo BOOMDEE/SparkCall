@@ -22,6 +22,12 @@
 4. 在 GitHub Actions repository variables 中设置非敏感的 `D1_DATABASE_ID`、`SPARKCALL_HOSTNAME` 与 `ADMIN_USER_IDS`。正常发布要求 `ADMIN_USER_IDS`；仅一次性注册 bootstrap 可暂时留空。手动部署工作流会在临时 runner 中替换安全占位值；这些值不应写进 Git。
 5. `deploy.yml` 从 `CLOUDFLARE_ACCOUNT_ID` Actions secret 及 `ADMIN_USER_IDS` repository variable 注入非秘密 Worker variables；同一 account ID 也用于部署定位。仅当项目所有者批准并手动 dispatch `api-token` 模式时，才配置最小权限 `CLOUDFLARE_API_TOKEN` Actions secret；不要把 token 写入 YAML。
 
+### VoidID（可选增强身份）
+
+登录页始终保留 SparkCall 用户名/密码、注册和临时账号入口。VoidID 默认关闭，不是应用启动依赖；未配置或服务故障时不得阻止原登录。合约 issuer 为 `https://account.boomdee.dpdns.org/api/auth`，正式接入必须优先读取 live OpenID discovery，使用 authorization-code + PKCE S256、`openid profile email` scope，并对 redirect URI 做精确匹配。
+
+当前仓库仅公开安全的配置元数据（`VOIDID_ENABLED`、`VOIDID_CLIENT_ID`、`VOIDID_REDIRECT_URI`），不提交 secrets，也未注册生产 client、实现服务端 code exchange、回调会话建立或账户链接。不要打开 `VOIDID_ENABLED`，直到 VOIDID_ADMIN_EMAIL 管理员完成 client registration、正式回调获批，且产品明确不同 VoidID subject 与现有 SparkCall 账户的映射/迁移规则；不得按邮箱自动合并，不得修改既有账户 ID 或数据。
+
 TURN Analytics token 与 TURN key 是不同凭据。未配置 Analytics token 或 TURN key ID 时，通话服务仍可签发 TURN credentials，但项目级用量不可用；若配置了 TURN 执行限额，缺少可用采样时会 fail-open，仍允许新凭据并可能超额。平台总限额只过滤当前配置的 `TURN_KEY_ID`，不计同账号其他 TURN key；若其他应用共用此 key，其流量会一并计入。正常发布预检要求 Analytics Worker Secret 已存在；下面记录的一次性注册 bootstrap 是唯一例外。
 
 ## 一次性注册 bootstrap

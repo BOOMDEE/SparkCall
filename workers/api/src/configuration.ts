@@ -36,6 +36,7 @@ export type SiteConfiguration = {
 export type PublicSiteConfiguration = Pick<SiteConfiguration, "branding"> & {
   usage: Pick<UsageConfiguration, "showPublicAggregate" | "allowUserBitrateSettings">;
   temporaryAccounts: Pick<TemporaryAccountConfiguration, "enabled" | "lifetimeHours">;
+  voidid: { enabled: boolean; issuer: string; clientId: string; redirectUri: string; scopes: string };
 };
 
 const SETTINGS_KEY = "site_configuration";
@@ -162,11 +163,16 @@ export async function getSiteConfiguration(env: Env): Promise<SiteConfiguration>
   }
 }
 
-export function publicSiteConfiguration(config: SiteConfiguration): PublicSiteConfiguration {
+export function publicSiteConfiguration(config: SiteConfiguration, env: Pick<Env, "VOIDID_ENABLED" | "VOIDID_CLIENT_ID" | "VOIDID_REDIRECT_URI"> = {}): PublicSiteConfiguration {
+  const issuer = "https://account.boomdee.dpdns.org/api/auth";
+  const clientId = env.VOIDID_CLIENT_ID?.trim() || "";
+  const redirectUri = env.VOIDID_REDIRECT_URI?.trim() || "";
+  const enabled = env.VOIDID_ENABLED === "true" && clientId.length > 0 && redirectUri.length > 0;
   return {
     branding: config.branding,
     usage: { showPublicAggregate: config.usage.showPublicAggregate, allowUserBitrateSettings: config.usage.allowUserBitrateSettings },
     temporaryAccounts: { enabled: config.temporaryAccounts.enabled, lifetimeHours: config.temporaryAccounts.lifetimeHours },
+    voidid: { enabled, issuer, clientId: enabled ? clientId : "", redirectUri: enabled ? redirectUri : "", scopes: "openid profile email" },
   };
 }
 

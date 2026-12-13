@@ -223,7 +223,7 @@ async function route(request: Request, env: Env): Promise<Response> {
   if (method !== "GET" && !csrf(request, env)) return error("Cross-site request rejected", 403, "CSRF");
 
   if (path === "/api/config" && method === "GET") {
-    return json(publicSiteConfiguration(await getSiteConfiguration(env)));
+    return json(publicSiteConfiguration(await getSiteConfiguration(env), env));
   }
   if (path === "/api/session" && method === "GET") {
     const user = await authenticate(request, env);

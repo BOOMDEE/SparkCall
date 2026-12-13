@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { ArrowLeft, ArrowRight } from "lucide-react";
+import { ArrowLeft, ArrowRight, KeyRound, ShieldCheck } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { api, type Me } from "../lib/api";
 import { LanguageSwitcher } from "../components/LanguageSwitcher";
@@ -64,10 +64,24 @@ export default function AuthPage({ mode }: { mode: "login" | "register" }) {
               <span aria-hidden="true" className="h-px w-6 bg-neutral-400 dark:bg-neutral-600" />
               {t("eyebrow")}
             </p>
-            <h1 className="mt-5 text-3xl font-semibold tracking-[-0.04em] sm:text-4xl">{t(`${copy}.title`)}</h1>
+            <div className="mt-5 flex items-start gap-3">
+              <span className="mt-1 grid h-9 w-9 shrink-0 place-items-center rounded-full bg-neutral-950 text-white dark:bg-white dark:text-black" aria-hidden="true"><KeyRound size={17} /></span>
+              <div><h1 className="text-3xl font-semibold tracking-[-0.04em] sm:text-4xl">{t(`${copy}.title`)}</h1>
             <p className="mt-3 max-w-md text-sm leading-6 text-neutral-500 dark:text-neutral-400">{t(`${copy}.detail`)}</p>
+              </div>
+            </div>
 
-            <section className="mt-8 rounded-md border border-neutral-200 p-5 dark:border-neutral-800 sm:p-6" aria-labelledby="auth-form-title">
+            <section className="mt-8 border border-neutral-200 bg-neutral-50/70 p-5 dark:border-neutral-800 dark:bg-neutral-950/70 sm:p-6" aria-labelledby="voidid-title">
+              <div className="flex items-start gap-3">
+                <ShieldCheck className="mt-0.5 shrink-0 text-neutral-500" size={18} aria-hidden="true" />
+                <div className="min-w-0"><p className="text-[11px] font-medium uppercase tracking-[0.16em] text-neutral-500">{t("voidid.eyebrow")}</p><h2 id="voidid-title" className="mt-1 text-sm font-semibold">{t("voidid.title")}</h2><p className="mt-2 text-sm leading-6 text-neutral-500 dark:text-neutral-400">{t("voidid.detail")}</p>
+                  <p className="mt-3 text-xs text-neutral-500" role="status">{siteConfiguration.voidid.enabled ? t("voidid.configured") : t("voidid.notConfigured")}</p>
+                  {siteConfiguration.voidid.enabled && <Button type="button" variant="secondary" disabled className="mt-4" title={t("voidid.notReady")}>{t("voidid.notReady")}</Button>}
+                </div>
+              </div>
+            </section>
+
+            <section className="mt-5 rounded-md border border-neutral-200 p-5 dark:border-neutral-800 sm:p-6" aria-labelledby="auth-form-title">
               <h2 id="auth-form-title" className="sr-only">{t(`${copy}.title`)}</h2>
               {error && <div className="mb-5"><Notice>{error}</Notice></div>}
               <form onSubmit={(event) => void submit(event)} className="space-y-4">

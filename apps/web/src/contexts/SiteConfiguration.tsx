@@ -10,6 +10,7 @@ const DEFAULT_PUBLIC_CONFIGURATION: PublicSiteConfiguration = {
   },
   usage: { showPublicAggregate: false, allowUserBitrateSettings: true },
   temporaryAccounts: { enabled: true, lifetimeHours: 24 },
+  voidid: { enabled: false, issuer: "https://account.boomdee.dpdns.org/api/auth", clientId: "", redirectUri: "", scopes: "openid profile email" },
 };
 
 const SiteConfigurationContext = createContext<PublicSiteConfiguration>(DEFAULT_PUBLIC_CONFIGURATION);
