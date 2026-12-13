@@ -87,3 +87,11 @@ npx wrangler deploy
 ## 回滚与数据库
 
 Worker 可回滚到先前版本，但不要回滚到不兼容当前 D1 schema 的旧代码。安全回滚顺序是先暂停后续发布、确认目标 Worker 版本与现有 schema 兼容，再回滚 Worker；不要反向删除已应用的 D1 migration。数据库 migration 是增量变更；发布前备份并采用向后兼容的 schema 变更。Durable Object class lifecycle 使用 declarative `exports`，不要把旧 `migrations` 数组混入当前 Worker 配置。
+
+### VoidID OIDC deployment checklist
+
+The exact callback path is `/api/auth/voidid/callback`. Set `VOIDID_ENABLED=true`, `VOIDID_CLIENT_ID`, server-only `VOIDID_CLIENT_SECRET`, and the exact `VOIDID_REDIRECT_URI` (including scheme, host, path, and any port) in Worker environment configuration. Register that exact URI in VoidID; do not put the client secret in Vite/static assets. The Worker fetches `/.well-known/openid-configuration` from `https://account.boomdee.dpdns.org/api/auth`, uses authorization-code + PKCE S256, validates state, nonce, issuer, audience, expiry, RS256 signature/JWKS, and userinfo, then creates the normal SparkCall HttpOnly session cookie.
+
+VoidID identities are mapped only by `(issuer, sub)` in `oidc_identities`. Email is never used to merge accounts. A first-time subject creates a new permanent SparkCall account with a deterministic non-email username; linking a VoidID subject to an existing password or temporary account is intentionally not implemented until an authenticated, explicit account-linking UX and re-authentication policy are approved. Authorization denial, state/nonce/token/profile failures are hard errors and never silently fall back to another account. Discovery/network/configuration failures leave the original login, registration, and temporary-account flows available and show a clear fallback message.
+
+No live client credentials or registered callback are present in this repository, so end-to-end production sign-in remains pending VoidID administrator registration and deployment secret configuration. Mock OIDC tests cover PKCE/state/issuer+sub behavior; production JWKS and provider interoperability still require a configured client.

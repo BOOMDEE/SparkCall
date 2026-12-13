@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { ArrowLeft, ArrowRight, KeyRound, ShieldCheck } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -23,6 +23,8 @@ export default function AuthPage({ mode }: { mode: "login" | "register" }) {
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [oidcBusy, setOidcBusy] = useState(false);
+  useEffect(() => { const message = params.get("oidc_error"); if (message) setError(message); }, [location.search]);
   const isLogin = mode === "login";
   const copy = isLogin ? "login" : "register";
 
@@ -77,7 +79,7 @@ export default function AuthPage({ mode }: { mode: "login" | "register" }) {
                 <ShieldCheck className="mt-0.5 shrink-0 text-neutral-500" size={18} aria-hidden="true" />
                 <div className="min-w-0"><p className="text-[11px] font-medium uppercase tracking-[0.16em] text-neutral-500">{t("voidid.eyebrow")}</p><h2 id="voidid-title" className="mt-1 text-sm font-semibold">{t("voidid.title")}</h2><p className="mt-2 text-sm leading-6 text-neutral-500 dark:text-neutral-400">{t("voidid.detail")}</p>
                   <p className="mt-3 text-xs text-neutral-500" role="status">{siteConfiguration.voidid.enabled ? t("voidid.configured") : t("voidid.notConfigured")}</p>
-                  {siteConfiguration.voidid.enabled && <Button type="button" variant="secondary" disabled className="mt-4" title={t("voidid.notReady")}>{t("voidid.notReady")}</Button>}
+                  {siteConfiguration.voidid.enabled ? <Button type="button" variant="secondary" disabled={oidcBusy} className="mt-4" onClick={() => { setOidcBusy(true); window.location.assign("/api/auth/voidid/start"); }}>{oidcBusy ? t("actions.waiting") : t("voidid.submit")}</Button> : null}
                 </div>
               </div>
             </section>

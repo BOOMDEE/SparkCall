@@ -163,11 +163,11 @@ export async function getSiteConfiguration(env: Env): Promise<SiteConfiguration>
   }
 }
 
-export function publicSiteConfiguration(config: SiteConfiguration, env: Pick<Env, "VOIDID_ENABLED" | "VOIDID_CLIENT_ID" | "VOIDID_REDIRECT_URI"> = {}): PublicSiteConfiguration {
+export function publicSiteConfiguration(config: SiteConfiguration, env: Pick<Env, "VOIDID_ENABLED" | "VOIDID_CLIENT_ID" | "VOIDID_CLIENT_SECRET" | "VOIDID_REDIRECT_URI"> = {}): PublicSiteConfiguration {
   const issuer = "https://account.boomdee.dpdns.org/api/auth";
   const clientId = env.VOIDID_CLIENT_ID?.trim() || "";
   const redirectUri = env.VOIDID_REDIRECT_URI?.trim() || "";
-  const enabled = env.VOIDID_ENABLED === "true" && clientId.length > 0 && redirectUri.length > 0;
+  const enabled = env.VOIDID_ENABLED === "true" && clientId.length > 0 && !!env.VOIDID_CLIENT_SECRET?.trim() && redirectUri.length > 0;
   return {
     branding: config.branding,
     usage: { showPublicAggregate: config.usage.showPublicAggregate, allowUserBitrateSettings: config.usage.allowUserBitrateSettings },

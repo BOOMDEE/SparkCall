@@ -48,5 +48,6 @@ export interface Env {
   SPARKCALL_WEBHOOK_ENCRYPTION_KEY?: string;
   VOIDID_ENABLED?: string;
   VOIDID_CLIENT_ID?: string;
+  VOIDID_CLIENT_SECRET?: string;
   VOIDID_REDIRECT_URI?: string;
 }

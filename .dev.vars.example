@@ -22,4 +22,7 @@ ADMIN_USER_IDS=
 # the exact callback is approved, and the server-side authorization-code exchange exists.
 VOIDID_ENABLED=false
 VOIDID_CLIENT_ID=
+# Server-only secret; never expose this to the browser.
+VOIDID_CLIENT_SECRET=
+# Exact registered callback, e.g. https://call.example/api/auth/voidid/callback
 VOIDID_REDIRECT_URI=

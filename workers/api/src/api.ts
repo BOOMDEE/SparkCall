@@ -3,6 +3,7 @@ import { authenticate, clearSessionCookie, createSession, hashPassword, hashToke
 import { body, error, findByNumber, findUser, id, json, now, publicUser, text, validDialNumber, validNumber, validSlug, validUsername } from "./database";
 import { getPlatformTurnLimitStatus, getPlatformTurnUsage, getPublicTurnUsage, getTemporaryTurnUsage, getUserTurnUsage } from "./turn";
 import { getSiteConfiguration, getUserTurnPolicy, publicSiteConfiguration, temporaryAggregateBudgetBytes, validateAdminConfigurationPatch } from "./configuration";
+import { startVoidId, callbackVoidId, oidcErrorRedirect } from "./oidc";
 import { saveWebhook, validateResolvedHost, validateWebhookUrl, webhookConfigured } from "./webhook";
 
 const METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]);
@@ -222,6 +223,8 @@ async function route(request: Request, env: Env): Promise<Response> {
   if (!path.startsWith("/api/")) return error("Not found", 404, "NOT_FOUND");
   if (method !== "GET" && !csrf(request, env)) return error("Cross-site request rejected", 403, "CSRF");
 
+  if (path === "/api/auth/voidid/start" && method === "GET") { try { return await startVoidId(request, env); } catch (cause) { return cause instanceof Response ? cause : oidcErrorRedirect("VoidID is unavailable; use SparkCall login instead"); } }
+  if (path === "/api/auth/voidid/callback" && method === "GET") { try { return await callbackVoidId(request, env); } catch (cause) { if (cause instanceof Response) { const payload = await cause.clone().json().catch(() => null) as { error?: { message?: string } } | null; return oidcErrorRedirect(payload?.error?.message || "VoidID sign-in failed; use SparkCall login instead"); } return oidcErrorRedirect("VoidID sign-in failed; use SparkCall login instead"); } }
   if (path === "/api/config" && method === "GET") {
     return json(publicSiteConfiguration(await getSiteConfiguration(env), env));
   }
