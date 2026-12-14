@@ -25,6 +25,8 @@ export default function AuthPage({ mode }: { mode: "login" | "register" }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [oidcBusy, setOidcBusy] = useState(false);
+  const bindingMode = params.get("oidc_binding") === "1";
+  const [bindingConfirmed, setBindingConfirmed] = useState(false);
   useEffect(() => { const message = params.get("oidc_error"); if (message) setError(message); }, [location.search]);
   const isLogin = mode === "login";
   const copy = isLogin ? "login" : "register";
@@ -34,6 +36,12 @@ export default function AuthPage({ mode }: { mode: "login" | "register" }) {
     setBusy(true);
     setError(null);
     try {
+      if (bindingMode && !bindingConfirmed) {
+        await api("/api/auth/voidid/binding/reauth", { method: "POST", body: JSON.stringify({ username, password }) });
+        setBindingConfirmed(true);
+        setBusy(false);
+        return;
+      }
       await api<Me>(`/api/auth/${mode}`, {
         method: "POST",
         body: JSON.stringify({ username, password, ...(isLogin ? {} : { displayName: displayName || username }) }),
@@ -46,6 +54,18 @@ export default function AuthPage({ mode }: { mode: "login" | "register" }) {
       }));
       setBusy(false);
     }
+  }
+
+  async function confirmBinding() {
+    setBusy(true); setError(null);
+    try { await api("/api/auth/voidid/binding/confirm", { method: "POST", body: "{}" }); navigate("/dashboard", { replace: true }); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : t("errors.unknown")); setBusy(false); }
+  }
+
+  async function cancelBinding() {
+    setBusy(true);
+    try { await api("/api/auth/voidid/binding/cancel", { method: "POST", body: "{}" }); navigate("/login", { replace: true }); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : t("errors.unknown")); setBusy(false); }
   }
 
   return (
@@ -88,7 +108,8 @@ export default function AuthPage({ mode }: { mode: "login" | "register" }) {
             <section className="sc-auth-card mt-5 rounded-md border border-neutral-200 p-5 dark:border-neutral-800 sm:p-6" aria-labelledby="auth-form-title">
               <h2 id="auth-form-title" className="sr-only">{t(`${copy}.title`)}</h2>
               {error && <div className="mb-5"><Notice>{error}</Notice></div>}
-              <form onSubmit={(event) => void submit(event)} className="space-y-4">
+              {bindingMode && <div className="mb-5 border border-amber-300 bg-amber-50 p-4 text-sm leading-6 text-amber-950 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-100"><strong>{t("binding.title")}</strong><p className="mt-1">{t(bindingConfirmed ? "binding.confirmDetail" : "binding.reauthDetail")}</p></div>}
+              {!bindingConfirmed && <form onSubmit={(event) => void submit(event)} className="space-y-4">
                 <Field
                   label={t("fields.username")}
                   aria-label={t("fields.username")}
@@ -129,7 +150,8 @@ export default function AuthPage({ mode }: { mode: "login" | "register" }) {
                 <ThreeUiGradientPillButton type="submit" disabled={busy} className="w-full">
                   {busy ? t("actions.waiting") : t(`${copy}.submit`)}
                 </ThreeUiGradientPillButton>
-              </form>
+              </form>}
+              {bindingConfirmed && <div className="space-y-3"><Button type="button" disabled={busy} onClick={() => void confirmBinding()} className="w-full">{t("binding.confirm")}</Button><Button type="button" variant="secondary" disabled={busy} onClick={() => void cancelBinding()} className="w-full">{t("binding.cancel")}</Button></div>}
               <p className="mt-5 border-t border-neutral-200 pt-5 text-center text-sm text-neutral-500 dark:border-neutral-800">
                 {t(`${copy}.switchPrompt`)}{" "}
                 <Link className="font-medium text-neutral-950 underline underline-offset-4 hover:no-underline dark:text-white" to={isLogin ? "/register" : "/login"} aria-label={t(`${copy}.switchLabel`)}>
