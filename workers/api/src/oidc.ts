@@ -1,6 +1,6 @@
 import type { Env } from "./env";
 import { base64url, bytes, id, now, error } from "./database";
-import { createSession, sessionCookie, hashToken, verifyPassword, newToken } from "./auth";
+import { authenticate, createSession, sessionCookie, hashToken, verifyPassword, newToken } from "./auth";
 
 const ISSUER = "https://account.boomdee.dpdns.org/api/auth";
 const TX_COOKIE = "sc_oidc_tx";
@@ -27,6 +27,12 @@ function pendingHeaders(location: string) {
   const headers = new Headers({ location, "cache-control": "no-store" });
   for (const value of clearCookies()) headers.append("set-cookie", value);
   return headers;
+}
+/** Never replace a valid pre-existing SparkCall session during an OIDC flow. */
+export async function appendSessionCookieIfNeeded(request: Request, env: Env, userId: string, headers: Headers) {
+  if (await authenticate(request, env)) return;
+  const session = await createSession(env, userId, false);
+  headers.append("set-cookie", sessionCookie(session.token, session.ttl));
 }
 export async function startVoidId(request: Request, env: Env) {
   if (!configured(env)) throw error("VoidID is not configured; use SparkCall login instead", 503, "VOIDID_UNAVAILABLE");
@@ -67,7 +73,7 @@ export async function callbackVoidId(request: Request, env: Env) {
   const claims = await verifyIdToken(tokens.id_token, meta, env, tx.nonce); const sub = typeof claims.sub === "string" ? claims.sub : "";
   if (!sub) throw error("VoidID subject is missing", 401, "VOIDID_IDENTITY_INVALID");
   const user = await env.DB.prepare("SELECT u.* FROM oidc_identities i JOIN users u ON u.id=i.user_id WHERE i.issuer=?1 AND i.subject=?2").bind(ISSUER, sub).first<any>();
-  if (user) { const session = await createSession(env, user.id, false); const headers = pendingHeaders("/dashboard"); headers.append("set-cookie", sessionCookie(session.token, session.ttl)); return new Response(null, { status: 302, headers }); }
+  if (user) { const headers = pendingHeaders("/dashboard"); await appendSessionCookieIfNeeded(request, env, user.id, headers); return new Response(null, { status: 302, headers }); }
   const pending = newToken();
   await env.DB.prepare("INSERT INTO oidc_pending_bindings(id,issuer,subject,browser_hash,pending_hash,status,expires_at,created_at) VALUES(?1,?2,?3,?4,?5,'pending',datetime('now','+10 minutes'),?6)")
     .bind(id(), ISSUER, sub, tx.browser_hash, await hashToken(pending), now()).run();
@@ -100,7 +106,7 @@ export async function confirmVoidIdBinding(request: Request, env: Env) {
   } catch { throw error("VoidID binding conflicted with another account; nothing was changed", 409, "VOIDID_BINDING_CONFLICT"); }
   const user = await env.DB.prepare("SELECT * FROM users WHERE id=?1").bind(row.user_id).first<any>();
   if (!user) throw error("SparkCall account no longer exists", 409, "VOIDID_BINDING_CONFLICT");
-  const session = await createSession(env, user.id, false); const headers = pendingHeaders("/dashboard"); headers.append("set-cookie", sessionCookie(session.token, session.ttl)); return new Response(null, { status: 302, headers });
+  const headers = pendingHeaders("/dashboard"); await appendSessionCookieIfNeeded(request, env, user.id, headers); return new Response(null, { status: 302, headers });
 }
 export async function cancelVoidIdBinding(request: Request, env: Env) { const row = await getPending(request, env); await env.DB.prepare("UPDATE oidc_pending_bindings SET status='cancelled',consumed_at=?1 WHERE id=?2 AND status IN ('pending','reauthenticated')").bind(now(), row.id).run(); const headers = pendingHeaders("/login"); return new Response(null, { status: 302, headers }); }
 export function oidcErrorRedirect(message: string) { return new Response(null, { status: 302, headers: { location: `/login?oidc_error=${encodeURIComponent(message)}`, "cache-control": "no-store" } }); }
