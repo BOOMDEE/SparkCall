@@ -1,12 +1,12 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
-import { appendSessionCookieIfNeeded, startVoidId } from "./oidc";
+import { appendSessionCookieIfNeeded, confirmVoidIdBinding, reauthenticateVoidIdBinding, startVoidId } from "./oidc";
 
 function db() {
   const run = vi.fn(async () => ({ success: true, meta: { changes: 1 } }));
   const bind = vi.fn(() => ({ run }));
   return { DB: { prepare: vi.fn(() => ({ bind })) } } as any;
 }
-const env = () => ({ ...db(), VOIDID_ENABLED: "true", VOIDID_CLIENT_ID: "client-test", VOIDID_CLIENT_SECRET: "server-only-secret", VOIDID_REDIRECT_URI: "https://call.example/api/auth/voidid/callback" });
+const env = () => ({ ...db(), VOIDID_ENABLED: "true", VOIDID_CLIENT_ID: "client-test", VOIDID_CLIENT_SECRET: "server-only-secret", VOIDID_REDIRECT_URI: "https://call.boomdee.dpdns.org/api/auth/voidid/callback" });
 
 describe("VoidID OIDC authorization-code + PKCE", () => {
   beforeEach(() => vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ issuer: "https://account.boomdee.dpdns.org/api/auth", authorization_endpoint: "https://account.boomdee.dpdns.org/api/auth/authorize", token_endpoint: "https://account.boomdee.dpdns.org/api/auth/token", jwks_uri: "https://account.boomdee.dpdns.org/api/auth/jwks" }), { headers: { "content-type": "application/json" } }))));
@@ -17,7 +17,7 @@ describe("VoidID OIDC authorization-code + PKCE", () => {
     const location = new URL(response.headers.get("location")!);
     expect(location.origin).toBe("https://account.boomdee.dpdns.org");
     expect(location.searchParams.get("client_id")).toBe("client-test");
-    expect(location.searchParams.get("redirect_uri")).toBe("https://call.example/api/auth/voidid/callback");
+    expect(location.searchParams.get("redirect_uri")).toBe("https://call.boomdee.dpdns.org/api/auth/voidid/callback");
     expect(location.searchParams.get("code_challenge_method")).toBe("S256");
     expect(location.searchParams.get("state")).toHaveLength(43);
     expect(location.searchParams.get("nonce")).toHaveLength(43);
@@ -49,5 +49,36 @@ describe("VoidID session compatibility", () => {
     await appendSessionCookieIfNeeded(new Request("https://call.example/api/auth/voidid/callback"), { DB, SESSION_TTL_SECONDS: "300" } as any, "oidc-user", headers);
     expect(headers.get("set-cookie")).toMatch(/^sc_session=.+; Max-Age=300; Path=\/; HttpOnly; Secure; SameSite=Lax$/);
     expect(run).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("VoidID account binding", () => {
+  const pending = {
+    id: "pending-1",
+    issuer: "https://account.boomdee.dpdns.org/api/auth",
+    subject: "void-subject",
+    user_id: null,
+    status: "pending",
+    reauth_expires_at: null,
+  };
+
+  it("requires fresh permanent-account re-authentication before binding", async () => {
+    const pendingLookup = vi.fn().mockResolvedValue(pending);
+    const userLookup = vi.fn().mockResolvedValue({ id: "spark-user", username: "old-account", display_name: "Old account", is_temporary: 0, password_hash: await (await import("./auth")).hashPassword("old-password") });
+    const run = vi.fn().mockResolvedValue({ success: true, meta: { changes: 1 } });
+    const statements: string[] = [];
+    const DB = { prepare: vi.fn((query: string) => { statements.push(query); return { bind: vi.fn(() => ({ first: query.includes("FROM oidc_pending_bindings") ? pendingLookup : userLookup, run })) }; }) };
+    const response = await reauthenticateVoidIdBinding(new Request("https://call.boomdee.dpdns.org/api/auth/voidid/binding/reauth", { method: "POST", headers: { Cookie: "sc_oidc_pending=pending-token; sc_oidc_tx=browser-token", "content-type": "application/json" }, body: JSON.stringify({ username: "old-account", password: "old-password" }) }), { DB } as any);
+    expect(response.status).toBe(200);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(statements.some((query) => query.includes("username=?1 COLLATE NOCASE") && query.includes("is_temporary=0"))).toBe(true);
+    expect(statements.every((query) => !query.includes("email"))).toBe(true);
+  });
+
+  it("rejects binding confirmation until the fresh re-auth step is complete", async () => {
+    const pendingLookup = vi.fn().mockResolvedValue(pending);
+    const DB = { prepare: vi.fn(() => ({ bind: vi.fn(() => ({ first: pendingLookup })) })) };
+    await expect(confirmVoidIdBinding(new Request("https://call.boomdee.dpdns.org/api/auth/voidid/binding/confirm", { method: "POST", headers: { Cookie: "sc_oidc_pending=pending-token; sc_oidc_tx=browser-token" }, body: "{}" }), { DB } as any)).rejects.toMatchObject({ status: 401 });
+    expect(DB.prepare).toHaveBeenCalledTimes(1);
   });
 });
