@@ -53,8 +53,27 @@ async function verifyIdToken(token: string, meta: Discovery, env: Env, nonce: st
   const key = await crypto.subtle.importKey("jwk", jwk, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);
   const signature = Uint8Array.from(atob(parsed.signature.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(parsed.signature.length / 4) * 4, "=")), (c) => c.charCodeAt(0));
   if (!await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, signature, new TextEncoder().encode(parsed.signing))) throw new Error("invalid JWT signature");
-  if (parsed.claims.iss !== ISSUER || parsed.claims.aud !== env.VOIDID_CLIENT_ID || parsed.claims.nonce !== nonce || typeof parsed.claims.sub !== "string" || typeof parsed.claims.exp !== "number" || parsed.claims.exp <= Math.floor(Date.now() / 1000)) throw new Error("invalid JWT claims");
+  const audience = parsed.claims.aud;
+  const audienceMatches = audience === env.VOIDID_CLIENT_ID || (Array.isArray(audience) && audience.includes(env.VOIDID_CLIENT_ID));
+  if (parsed.claims.iss !== ISSUER || !audienceMatches || (Array.isArray(audience) && parsed.claims.azp !== env.VOIDID_CLIENT_ID) || parsed.claims.nonce !== nonce || typeof parsed.claims.sub !== "string" || typeof parsed.claims.exp !== "number" || parsed.claims.exp <= Math.floor(Date.now() / 1000)) throw new Error("invalid JWT claims");
   return parsed.claims;
+}
+
+export function verifyUserInfoSubject(value: unknown, expectedSubject: string) {
+  if (!value || typeof value !== "object" || Array.isArray(value) || typeof (value as { sub?: unknown }).sub !== "string" || (value as { sub: string }).sub !== expectedSubject) {
+    throw new Error("userinfo subject does not match the ID token subject");
+  }
+  return value as Record<string, unknown>;
+}
+
+async function verifyUserInfo(accessToken: string, meta: Discovery, expectedSubject: string) {
+  if (!meta.userinfo_endpoint) throw new Error("userinfo unavailable");
+  const response = await fetch(meta.userinfo_endpoint, {
+    headers: { accept: "application/json", authorization: `Bearer ${accessToken}` },
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!response.ok) throw new Error("userinfo request failed");
+  return verifyUserInfoSubject(await response.json(), expectedSubject);
 }
 export async function callbackVoidId(request: Request, env: Env) {
   const url = new URL(request.url); const state = url.searchParams.get("state") || ""; const code = url.searchParams.get("code") || ""; const supplied = requestCookie(request, TX_COOKIE);
@@ -72,6 +91,7 @@ export async function callbackVoidId(request: Request, env: Env) {
   if (!tokens.id_token || !tokens.access_token) throw error("VoidID token response is incomplete", 401, "VOIDID_TOKEN_INVALID");
   const claims = await verifyIdToken(tokens.id_token, meta, env, tx.nonce); const sub = typeof claims.sub === "string" ? claims.sub : "";
   if (!sub) throw error("VoidID subject is missing", 401, "VOIDID_IDENTITY_INVALID");
+  await verifyUserInfo(tokens.access_token, meta, sub);
   const user = await env.DB.prepare("SELECT u.* FROM oidc_identities i JOIN users u ON u.id=i.user_id WHERE i.issuer=?1 AND i.subject=?2").bind(ISSUER, sub).first<any>();
   if (user) { const headers = pendingHeaders("/dashboard"); await appendSessionCookieIfNeeded(request, env, user.id, headers); return new Response(null, { status: 302, headers }); }
   const pending = newToken();

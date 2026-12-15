@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
-import { appendSessionCookieIfNeeded, confirmVoidIdBinding, reauthenticateVoidIdBinding, startVoidId } from "./oidc";
+import { appendSessionCookieIfNeeded, confirmVoidIdBinding, reauthenticateVoidIdBinding, startVoidId, verifyUserInfoSubject } from "./oidc";
 
 function db() {
   const run = vi.fn(async () => ({ success: true, meta: { changes: 1 } }));
@@ -27,6 +27,12 @@ describe("VoidID OIDC authorization-code + PKCE", () => {
   });
   it("does not start when the server-only client secret is absent", async () => {
     await expect(startVoidId(new Request("https://call.example/api/auth/voidid/start"), { ...env(), VOIDID_CLIENT_SECRET: "" })).rejects.toBeInstanceOf(Response);
+  });
+
+  it("requires userinfo to return the same immutable subject as the ID token", () => {
+    expect(verifyUserInfoSubject({ sub: "void-subject", email: "person@example.test" }, "void-subject")).toMatchObject({ sub: "void-subject" });
+    expect(() => verifyUserInfoSubject({ sub: "different-subject" }, "void-subject")).toThrow("subject");
+    expect(() => verifyUserInfoSubject({ email: "person@example.test" }, "void-subject")).toThrow("subject");
   });
 });
 
