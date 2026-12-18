@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
-import { appendSessionCookieIfNeeded, confirmVoidIdBinding, reauthenticateVoidIdBinding, startVoidId, verifyUserInfoSubject } from "./oidc";
+import { appendSessionCookieIfNeeded, confirmVoidIdBinding, reauthenticateVoidIdBinding, startVoidId, verifyUserInfoSubject, voidIdAvailable } from "./oidc";
 
 function db() {
   const run = vi.fn(async () => ({ success: true, meta: { changes: 1 } }));
@@ -33,6 +33,34 @@ describe("VoidID OIDC authorization-code + PKCE", () => {
     expect(verifyUserInfoSubject({ sub: "void-subject", email: "person@example.test" }, "void-subject")).toMatchObject({ sub: "void-subject" });
     expect(() => verifyUserInfoSubject({ sub: "different-subject" }, "void-subject")).toThrow("subject");
     expect(() => verifyUserInfoSubject({ email: "person@example.test" }, "void-subject")).toThrow("subject");
+  });
+});
+
+describe("VoidID availability gate", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  it("does not probe the provider when required configuration is incomplete", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await voidIdAvailable({ ...env(), VOIDID_CLIENT_SECRET: "" })).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+  it("requires healthy service status and complete same-origin discovery metadata", async () => {
+    const metadata = { issuer: "https://account.boomdee.dpdns.org/api/auth", authorization_endpoint: "https://account.boomdee.dpdns.org/api/auth/authorize", token_endpoint: "https://account.boomdee.dpdns.org/api/auth/token", userinfo_endpoint: "https://account.boomdee.dpdns.org/api/auth/userinfo", jwks_uri: "https://account.boomdee.dpdns.org/api/auth/jwks" };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => String(input).endsWith("/api/health")
+      ? new Response(JSON.stringify({ ok: true, service: "VoidNexus" }), { headers: { "content-type": "application/json" } })
+      : new Response(JSON.stringify(metadata), { headers: { "content-type": "application/json" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await voidIdAvailable(env())).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls.map(([input]) => String(input))).toContain("https://account.boomdee.dpdns.org/api/health");
+    expect(fetchMock.mock.calls.every(([, init]) => init?.signal instanceof AbortSignal)).toBe(true);
+  });
+  it("fails closed when health or discovery fails or advertises another origin", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => String(input).endsWith("/api/health")
+      ? new Response(JSON.stringify({ ok: true, service: "VoidNexus" }), { headers: { "content-type": "application/json" } })
+      : new Response(JSON.stringify({ issuer: "https://account.boomdee.dpdns.org/api/auth", authorization_endpoint: "https://evil.example/authorize", token_endpoint: "https://account.boomdee.dpdns.org/api/auth/token", userinfo_endpoint: "https://account.boomdee.dpdns.org/api/auth/userinfo", jwks_uri: "https://account.boomdee.dpdns.org/api/auth/jwks" }), { headers: { "content-type": "application/json" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await voidIdAvailable(env())).toBe(false);
   });
 });
 

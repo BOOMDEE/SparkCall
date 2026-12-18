@@ -95,7 +95,7 @@ export default function AuthPage({ mode }: { mode: "login" | "register" }) {
               <p className="mt-3 max-w-md text-sm leading-6 text-neutral-500 dark:text-neutral-400">{t(`${copy}.detail`)}</p></div>
             </div>
 
-            <section className="mt-8 border border-neutral-200 bg-neutral-50/70 p-5 dark:border-neutral-800 dark:bg-neutral-950/70 sm:p-6" aria-labelledby="voidid-title">
+            {siteConfiguration.voidid.enabled && <section className="mt-8 border border-neutral-200 bg-neutral-50/70 p-5 dark:border-neutral-800 dark:bg-neutral-950/70 sm:p-6" aria-labelledby="voidid-title">
               <div className="flex items-start gap-3">
                 <ShieldCheck className="mt-0.5 shrink-0 text-neutral-500" size={18} aria-hidden="true" />
                 <div className="min-w-0"><p className="text-[11px] font-medium uppercase tracking-[0.16em] text-neutral-500">{t("voidid.eyebrow")}</p><h2 id="voidid-title" className="mt-1 text-sm font-semibold">{t("voidid.title")}</h2><p className="mt-2 text-sm leading-6 text-neutral-500 dark:text-neutral-400">{t("voidid.detail")}</p>
@@ -103,7 +103,7 @@ export default function AuthPage({ mode }: { mode: "login" | "register" }) {
                   {siteConfiguration.voidid.enabled ? <Button type="button" variant="secondary" disabled={oidcBusy} className="mt-4" onClick={() => { setOidcBusy(true); window.location.assign("/api/auth/voidid/start"); }}>{oidcBusy ? t("actions.waiting") : t("voidid.submit")}</Button> : null}
                 </div>
               </div>
-            </section>
+            </section>}
 
             <section className="sc-auth-card mt-5 rounded-md border border-neutral-200 p-5 dark:border-neutral-800 sm:p-6" aria-labelledby="auth-form-title">
               <h2 id="auth-form-title" className="sr-only">{t(`${copy}.title`)}</h2>

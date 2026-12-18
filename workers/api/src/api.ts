@@ -3,7 +3,7 @@ import { authenticate, clearSessionCookie, createSession, hashPassword, hashToke
 import { body, error, findByNumber, findUser, id, json, now, publicUser, text, validDialNumber, validNumber, validSlug, validUsername } from "./database";
 import { getPlatformTurnLimitStatus, getPlatformTurnUsage, getPublicTurnUsage, getTemporaryTurnUsage, getUserTurnUsage } from "./turn";
 import { getSiteConfiguration, getUserTurnPolicy, publicSiteConfiguration, temporaryAggregateBudgetBytes, validateAdminConfigurationPatch } from "./configuration";
-import { startVoidId, callbackVoidId, oidcErrorRedirect, reauthenticateVoidIdBinding, confirmVoidIdBinding, cancelVoidIdBinding } from "./oidc";
+import { startVoidId, callbackVoidId, oidcErrorRedirect, reauthenticateVoidIdBinding, confirmVoidIdBinding, cancelVoidIdBinding, voidIdAvailable } from "./oidc";
 import { saveWebhook, validateResolvedHost, validateWebhookUrl, webhookConfigured } from "./webhook";
 
 const METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]);
@@ -229,7 +229,8 @@ async function route(request: Request, env: Env): Promise<Response> {
   if (path === "/api/auth/voidid/binding/confirm" && method === "POST") return confirmVoidIdBinding(request, env);
   if (path === "/api/auth/voidid/binding/cancel" && method === "POST") return cancelVoidIdBinding(request, env);
   if (path === "/api/config" && method === "GET") {
-    return json(publicSiteConfiguration(await getSiteConfiguration(env), env));
+    const available = await voidIdAvailable(env);
+    return json(publicSiteConfiguration(await getSiteConfiguration(env), env, available));
   }
   if (path === "/api/session" && method === "GET") {
     const user = await authenticate(request, env);

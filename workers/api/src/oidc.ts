@@ -3,11 +3,39 @@ import { base64url, bytes, id, now, error } from "./database";
 import { authenticate, createSession, sessionCookie, hashToken, verifyPassword, newToken } from "./auth";
 
 const ISSUER = "https://account.boomdee.dpdns.org/api/auth";
+const HEALTH_URL = "https://account.boomdee.dpdns.org/api/health";
 const TX_COOKIE = "sc_oidc_tx";
 const PENDING_COOKIE = "sc_oidc_pending";
 const TX_TTL = 600;
 type Discovery = { authorization_endpoint: string; token_endpoint: string; userinfo_endpoint?: string; jwks_uri?: string; issuer: string };
 function configured(env: Env) { return env.VOIDID_ENABLED === "true" && !!env.VOIDID_CLIENT_ID?.trim() && !!env.VOIDID_CLIENT_SECRET?.trim() && !!env.VOIDID_REDIRECT_URI?.trim(); }
+function trustedEndpoint(value: unknown) {
+  if (typeof value !== "string") return false;
+  try { const endpoint = new URL(value); return endpoint.protocol === "https:" && endpoint.origin === new URL(ISSUER).origin; } catch { return false; }
+}
+/** Server-side readiness probe; the browser only calls SparkCall's same-origin /api/config. */
+export async function voidIdAvailable(env: Env): Promise<boolean> {
+  if (!configured(env)) return false;
+  try {
+    const [healthResponse, discoveryResponse] = await Promise.all([
+      fetch(HEALTH_URL, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(5000) }),
+      fetch(`${ISSUER}/.well-known/openid-configuration`, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(5000) }),
+    ]);
+    if (!healthResponse.ok || !discoveryResponse.ok) return false;
+    const [health, metadata] = await Promise.all([
+      healthResponse.json() as Promise<{ ok?: unknown; service?: unknown }>,
+      discoveryResponse.json() as Promise<Partial<Discovery>>,
+    ]);
+    return health.ok === true && health.service === "VoidNexus"
+      && metadata.issuer === ISSUER
+      && trustedEndpoint(metadata.authorization_endpoint)
+      && trustedEndpoint(metadata.token_endpoint)
+      && trustedEndpoint(metadata.userinfo_endpoint)
+      && trustedEndpoint(metadata.jwks_uri);
+  } catch {
+    return false;
+  }
+}
 function b64(value: ArrayBuffer | Uint8Array) { return base64url(value instanceof Uint8Array ? value : new Uint8Array(value)); }
 async function sha(value: string) { return b64(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))); }
 async function discovery(): Promise<Discovery> {
