@@ -229,6 +229,7 @@
     "privacy": "Only the minimum event data needed for an incoming-call notification is sent. The saved URL is never shown here.",
     "events": "HTTPS GET includes only the event type, call reference, and timestamp—not the caller number, audio, or credentials. The receiver or an intermediary proxy may log query parameters.",
     "cost": "DNS is checked when you save and when delivery runs, but Workers cannot pin arbitrary external DNS to the connection. Configure only a trusted public HTTPS endpoint; delivery may incur provider or network charges.",
+    "barkHint": "Bark: use https://api.day.app/<device-key> for the default notification. Add /{title}/{context} or query tags to use a GET template; tags are replaced safely.",
     "configured": "Webhook configured (URL hidden)",
     "url": "HTTPS endpoint URL",
     "replaceDetail": "Entering a new URL replaces the current endpoint; the field is always blank.",

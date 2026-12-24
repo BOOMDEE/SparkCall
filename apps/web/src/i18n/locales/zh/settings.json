@@ -229,6 +229,7 @@
     "privacy": "只发送来电通知所需的最小事件数据。保存的 URL 不会在此显示。",
     "events": "HTTPS GET 只包含事件类型、通话引用和时间戳，不包含来电号码、音频或凭据。接收方或中间代理可能记录查询参数。",
     "cost": "保存和投递时都会检查 DNS，但 Workers 无法将任意外部 DNS 固定到连接。请只配置受信任的公开 HTTPS 端点；投递可能产生服务商或网络费用。",
+    "barkHint": "Bark：默认通知可填写 https://api.day.app/<设备密钥>。如需 GET 模板，可在路径或查询中加入 /{title}/{context}；标签会被安全替换。",
     "configured": "Webhook 已配置（URL 已隐藏）",
     "url": "HTTPS 端点 URL",
     "replaceDetail": "输入新 URL 会替换当前端点；此输入框始终为空。",

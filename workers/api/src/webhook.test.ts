@@ -41,7 +41,11 @@ describe("incoming-call webhook security", () => {
     });
     await expect(validateResolvedHost(new URL("https://example.com/hook"), fetcher)).rejects.toThrow();
     expect(fetcher).toHaveBeenCalledTimes(2);
-    expect(calls.every(init => init.cache === "no-store" && init.redirect === "error")).toBe(true);
+    expect(calls.every(init => init.cache === "no-store" && init.redirect === "manual")).toBe(true);
+    const cnameThenPublic = vi.fn(async (input: RequestInfo | URL) => String(input).includes("type=AAAA")
+      ? new Response(JSON.stringify({ Answer: [{ type: 5, data: "example.com" }] }))
+      : new Response(JSON.stringify({ Answer: [{ type: 5, data: "example.com" }, { type: 1, data: "93.184.216.34" }] })));
+    await expect(validateResolvedHost(new URL("https://example.com/hook"), cnameThenPublic)).resolves.toBeUndefined();
 
     const privateV6 = vi.fn(async (input: RequestInfo | URL) => String(input).includes("type=AAAA")
       ? new Response(JSON.stringify({ Answer: [{ type: 28, data: "fd00::1" }] }))
@@ -50,6 +54,8 @@ describe("incoming-call webhook security", () => {
 
     const dohFailure = vi.fn(async () => new Response("failure", { status: 503 }));
     await expect(validateResolvedHost(new URL("https://example.com/hook"), dohFailure)).rejects.toThrow();
+    const redirect = vi.fn(async () => new Response(null, { status: 302, headers: { location: "http://127.0.0.1/" } }));
+    await expect(validateResolvedHost(new URL("https://example.com/hook"), redirect)).rejects.toThrow();
   });
 
   it("uses GET without following redirects, cancels the response body, applies no-store, and atomically rate-limits", async () => {
@@ -74,6 +80,75 @@ describe("incoming-call webhook security", () => {
     await triggerIncomingCallWebhook(env(prepared), "u1", "call-1", "2026-11-02T10:00:00.000Z");
     expect(fetchMock.mock.calls.some(([input]) => String(input).startsWith("https://example.com/hook"))).toBe(true);
     expect(cancel).toHaveBeenCalled();
+    fetchMock.mockRestore();
+  });
+
+  it("uses Bark POST JSON for a bare device endpoint without sending extra fields", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+    const first = { ciphertext: "", iv: "" };
+    const prepared = vi.fn((query: string) => ({
+      bind: vi.fn().mockReturnThis(),
+      first: vi.fn().mockResolvedValue(query.startsWith("SELECT") ? first : null),
+      run: vi.fn().mockResolvedValue({ meta: { changes: query.startsWith("UPDATE") ? 1 : 0 } }),
+    }));
+    const encrypted = await encryptWebhookUrl(env(prepared), new URL("https://api.day.app/device-key"));
+    first.ciphertext = encrypted.ciphertext; first.iv = encrypted.iv;
+    fetchMock.mockImplementation(async (input) => {
+      if (String(input).startsWith("https://cloudflare-dns.com")) return new Response(JSON.stringify({ Answer: [{ type: 1, data: "1.1.1.1" }] }));
+      return new Response(null, { status: 200 });
+    });
+    await triggerIncomingCallWebhook(env(prepared), "u1", "call-secret", "2026-11-02T10:00:00.000Z");
+    const delivered = fetchMock.mock.calls.filter(([input]) => String(input).startsWith("https://api.day.app"));
+    expect(delivered).toHaveLength(1);
+    expect(String(delivered[0]?.[0])).toBe("https://api.day.app/device-key");
+    const init = delivered[0]?.[1];
+    expect(init).toMatchObject({ method: "POST", redirect: "manual", cache: "no-store" });
+    expect(init?.headers).toMatchObject({ "content-type": "application/json" });
+    expect(JSON.parse(String(init?.body))).toEqual({ body: "Incoming call", title: "SparkCall incoming call" });
+    fetchMock.mockRestore();
+  });
+
+  it("uses Bark GET templates with component-encoded context and title", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+    const first = { ciphertext: "", iv: "" };
+    const prepared = vi.fn((query: string) => ({
+      bind: vi.fn().mockReturnThis(),
+      first: vi.fn().mockResolvedValue(query.startsWith("SELECT") ? first : null),
+      run: vi.fn().mockResolvedValue({ meta: { changes: query.startsWith("UPDATE") ? 1 : 0 } }),
+    }));
+    const encrypted = await encryptWebhookUrl(env(prepared), new URL("https://api.day.app/device-key/%7BcOnTeXt%7D/%7Btitle%7D?x=a%2Fb&tag=%7BTITLE%7D&tag=keep%2Bthis"));
+    first.ciphertext = encrypted.ciphertext; first.iv = encrypted.iv;
+    fetchMock.mockImplementation(async (input) => {
+      if (String(input).startsWith("https://cloudflare-dns.com")) return new Response(JSON.stringify({ Answer: [{ type: 1, data: "1.1.1.1" }] }));
+      return new Response(null, { status: 200 });
+    });
+    await triggerIncomingCallWebhook(env(prepared), "u1", "call-secret", "2026-11-02T10:00:00.000Z");
+    const delivered = fetchMock.mock.calls.filter(([input]) => String(input).startsWith("https://api.day.app"));
+    expect(delivered).toHaveLength(1);
+    expect(String(delivered[0]?.[0])).toBe("https://api.day.app/device-key/Incoming%20call/SparkCall%20incoming%20call?x=a%2Fb&tag=SparkCall%20incoming%20call&tag=keep%2Bthis");
+    expect(delivered[0]?.[1]).toMatchObject({ method: "GET", redirect: "manual", cache: "no-store" });
+    fetchMock.mockRestore();
+  });
+
+  it("renders templates on ordinary trusted webhooks without dropping event parameters", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+    const first = { ciphertext: "", iv: "" };
+    const prepared = vi.fn((query: string) => ({
+      bind: vi.fn().mockReturnThis(),
+      first: vi.fn().mockResolvedValue(query.startsWith("SELECT") ? first : null),
+      run: vi.fn().mockResolvedValue({ meta: { changes: query.startsWith("UPDATE") ? 1 : 0 } }),
+    }));
+    const encrypted = await encryptWebhookUrl(env(prepared), new URL("https://example.com/hook/{context}?existing=1&existing=2"));
+    first.ciphertext = encrypted.ciphertext; first.iv = encrypted.iv;
+    fetchMock.mockImplementation(async (input) => {
+      if (String(input).startsWith("https://cloudflare-dns.com")) return new Response(JSON.stringify({ Answer: [{ type: 1, data: "93.184.216.34" }] }));
+      return new Response(null, { status: 200 });
+    });
+    await triggerIncomingCallWebhook(env(prepared), "u1", "call-1", "2026-11-02T10:00:00.000Z");
+    const delivered = fetchMock.mock.calls.filter(([input]) => String(input).startsWith("https://example.com"));
+    expect(delivered).toHaveLength(1);
+    expect(String(delivered[0]?.[0])).toBe("https://example.com/hook/Incoming%20call?existing=1&existing=2&event=incoming_call&call_id=call-1&timestamp=2026-11-02T10%3A00%3A00.000Z");
+    expect(delivered[0]?.[1]).toMatchObject({ method: "GET", redirect: "manual", cache: "no-store" });
     fetchMock.mockRestore();
   });
 
