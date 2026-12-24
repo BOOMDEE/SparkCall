@@ -6,6 +6,9 @@ export const WEBHOOK_INTERVAL_SECONDS = 60;
 const WEBHOOK_TIMEOUT_MS = 2500;
 const DNS_TIMEOUT_MS = 1500;
 const PRIVATE_HOSTS = new Set(["localhost", "localhost.localdomain", "local", "internal", "internal.local", "metadata", "metadata.google.internal"]);
+const BARK_HOST = "api.day.app";
+const BARK_CONTEXT = "Incoming call";
+const BARK_TITLE = "SparkCall incoming call";
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
@@ -89,6 +92,27 @@ export function validateWebhookUrl(value: unknown): URL {
   if (url.protocol !== "https:" || url.username || url.password || url.hash || !host || PRIVATE_HOSTS.has(host) || host.endsWith(".local") || host.endsWith(".localhost") || host.endsWith(".internal") || isPrivateIpLiteral(host)) throw error("Invalid webhook URL", 400, "INVALID_WEBHOOK_URL");
   return url;
 }
+function isBarkUrl(url: URL): boolean {
+  return url.hostname.toLowerCase() === BARK_HOST;
+}
+const BARK_TAG_PATTERN = /%7B(?:context|title)%7D|\{(?:context|title)\}/gi;
+function replaceBarkTags(value: string): string {
+  return value.replace(BARK_TAG_PATTERN, (tag) => tag.toLowerCase().includes("context") ? encodeURIComponent(BARK_CONTEXT) : encodeURIComponent(BARK_TITLE));
+}
+function renderTemplateUrl(url: URL): URL {
+  const target = new URL(url);
+  // Operate on serialized path/query components instead of URLSearchParams:
+  // duplicate keys, ordering, and unrelated escaping remain unchanged.
+  target.pathname = replaceBarkTags(target.pathname);
+  target.search = replaceBarkTags(target.search);
+  return target;
+}
+function hasTemplateTags(url: URL): boolean {
+  BARK_TAG_PATTERN.lastIndex = 0;
+  const pathHasTag = BARK_TAG_PATTERN.test(url.pathname);
+  BARK_TAG_PATTERN.lastIndex = 0;
+  return pathHasTag || BARK_TAG_PATTERN.test(url.search);
+}
 
 export async function validateResolvedHost(url: URL, fetcher: typeof fetch = fetch): Promise<void> {
   if (isPrivateIpLiteral(url.hostname)) return;
@@ -97,12 +121,15 @@ export async function validateResolvedHost(url: URL, fetcher: typeof fetch = fet
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), DNS_TIMEOUT_MS);
   try {
-    const responses = await Promise.all([endpoint, v6Endpoint].map(target => fetcher(target, { headers: { accept: "application/dns-json" }, redirect: "error", cache: "no-store", signal: controller.signal })));
+    // `redirect: "error"` requires a newer Workers compatibility flag; manual
+    // prevents following redirects and the non-2xx check below rejects them.
+    const responses = await Promise.all([endpoint, v6Endpoint].map(target => fetcher(target, { headers: { accept: "application/dns-json" }, redirect: "manual", cache: "no-store", signal: controller.signal })));
     let publicAnswer = false;
     for (const response of responses) {
       if (!response.ok) throw new Error("DNS lookup failed");
       const data = await response.json() as { Answer?: Array<{ type?: number; data?: string }> };
       for (const answer of data.Answer ?? []) {
+        if (answer.type !== 1 && answer.type !== 28) continue;
         if (!answer.data || !isIpLiteral(answer.data) || isPrivateIpLiteral(answer.data)) throw new Error("invalid DNS address");
         publicAnswer = true;
       }
@@ -142,14 +169,29 @@ export async function triggerIncomingCallWebhook(env: Env, userId: string, callI
   let url: URL;
   try { url = await decryptWebhookUrl(env, row.ciphertext, row.iv); } catch { return; }
   try { await validateResolvedHost(url); } catch { return; }
-  const target = new URL(url);
-  target.searchParams.set("event", "incoming_call");
-  target.searchParams.set("call_id", callId);
-  target.searchParams.set("timestamp", timestamp);
+  const bark = isBarkUrl(url);
+  const tagged = hasTemplateTags(url);
+  const target = tagged ? renderTemplateUrl(url) : new URL(url);
+  if (!bark) {
+    target.searchParams.set("event", "incoming_call");
+    target.searchParams.set("call_id", callId);
+    target.searchParams.set("timestamp", timestamp);
+  }
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), WEBHOOK_TIMEOUT_MS);
   try {
-    const response = await fetch(target.toString(), { method: "GET", redirect: "manual", cache: "no-store", signal: controller.signal, headers: { accept: "application/json" } });
+    const init: RequestInit = {
+      method: tagged ? "GET" : bark ? "POST" : "GET",
+      redirect: "manual",
+      cache: "no-store",
+      signal: controller.signal,
+      headers: { accept: "application/json" },
+    };
+    if (bark && !tagged) {
+      init.headers = { accept: "application/json", "content-type": "application/json" };
+      init.body = JSON.stringify({ body: BARK_CONTEXT, title: BARK_TITLE });
+    }
+    const response = await fetch(target.toString(), init);
     if (response.body) await response.body.cancel();
   } catch { /* best effort; never log endpoint or response */ }
   finally { clearTimeout(timeout); }
