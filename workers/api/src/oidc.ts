@@ -1,6 +1,6 @@
 import type { Env } from "./env";
 import { base64url, bytes, id, now, error } from "./database";
-import { authenticate, createSession, sessionCookie, hashToken, verifyPassword, newToken } from "./auth";
+import { authenticate, createSession, sessionCookie, hashToken, verifyPassword, newToken, rateLimit } from "./auth";
 
 const ISSUER = "https://account.boomdee.dpdns.org/api/auth";
 const HEALTH_URL = "https://account.boomdee.dpdns.org/api/health";
@@ -47,6 +47,10 @@ export async function voidIdAvailable(env: Env): Promise<boolean> {
 }
 function b64(value: ArrayBuffer | Uint8Array) { return base64url(value instanceof Uint8Array ? value : new Uint8Array(value)); }
 async function sha(value: string) { return b64(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))); }
+function basicClientAuthorization(clientId: string, secret: string) {
+  const formEncode = (value: string) => new URLSearchParams({ value }).toString().slice("value=".length);
+  return `Basic ${btoa(`${formEncode(clientId)}:${formEncode(secret)}`)}`;
+}
 function cookie(name: string, value: string, maxAge: number) { return `${name}=${encodeURIComponent(value)}; Max-Age=${maxAge}; Path=/api/auth/voidid; HttpOnly; Secure; SameSite=Lax`; }
 function clearCookies() { return [cookie(TX_COOKIE, "", 0), cookie(PENDING_COOKIE, "", 0)]; }
 function requestCookie(request: Request, name: string) {
@@ -76,12 +80,22 @@ export async function startVoidId(request: Request, env: Env) {
 function jwtParts(token: string) { const parts = token.split("."); if (parts.length !== 3) throw new Error("malformed JWT"); const decode = (part: string) => JSON.parse(atob(part.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(part.length / 4) * 4, "="))) as Record<string, unknown>; return { header: decode(parts[0]!), claims: decode(parts[1]!), signing: `${parts[0]}.${parts[1]}`, signature: parts[2]! }; }
 async function verifyIdToken(token: string, meta: Discovery, env: Env, nonce: string) {
   if (!meta.jwks_uri) throw new Error("jwks unavailable");
-  const parsed = jwtParts(token); const jwks = await (await fetch(meta.jwks_uri, { redirect: "error", signal: AbortSignal.timeout(5000) })).json() as { keys?: JsonWebKey[] };
-  const jwk = jwks.keys?.find((key) => (key as JsonWebKey & { kid?: string }).kid === parsed.header.kid);
-  if (!jwk || parsed.header.alg !== "RS256") throw new Error("untrusted JWT key");
-  const key = await crypto.subtle.importKey("jwk", jwk, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);
+  const parsed = jwtParts(token);
+  if (typeof parsed.header.kid !== "string" || !parsed.header.kid || !["RS256", "EdDSA"].includes(String(parsed.header.alg))) throw new Error("untrusted JWT algorithm");
+  const response = await fetch(meta.jwks_uri, { redirect: "error", signal: AbortSignal.timeout(5000) });
+  if (!response.ok) throw new Error("jwks unavailable");
+  const jwks = await response.json() as { keys?: JsonWebKey[] };
+  const matching = jwks.keys?.filter((key) => (key as JsonWebKey & { kid?: string }).kid === parsed.header.kid) || [];
+  if (matching.length !== 1) throw new Error("untrusted JWT key");
+  const jwk = matching[0]!;
+  if ((jwk.alg && jwk.alg !== parsed.header.alg) || (jwk.use && jwk.use !== "sig")) throw new Error("untrusted JWT key");
+  const algorithm = parsed.header.alg === "RS256" && jwk.kty === "RSA"
+    ? { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }
+    : parsed.header.alg === "EdDSA" && jwk.kty === "OKP" && jwk.crv === "Ed25519" ? { name: "Ed25519" } : null;
+  if (!algorithm) throw new Error("untrusted JWT key");
+  const key = await crypto.subtle.importKey("jwk", jwk, algorithm, false, ["verify"]);
   const signature = Uint8Array.from(atob(parsed.signature.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(parsed.signature.length / 4) * 4, "=")), (c) => c.charCodeAt(0));
-  if (!await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, signature, new TextEncoder().encode(parsed.signing))) throw new Error("invalid JWT signature");
+  if (!await crypto.subtle.verify(algorithm.name, key, signature, new TextEncoder().encode(parsed.signing))) throw new Error("invalid JWT signature");
   const audience = parsed.claims.aud;
   const audienceMatches = audience === env.VOIDID_CLIENT_ID || (Array.isArray(audience) && audience.includes(env.VOIDID_CLIENT_ID));
   if (parsed.claims.iss !== ISSUER || !audienceMatches || (Array.isArray(audience) && parsed.claims.azp !== env.VOIDID_CLIENT_ID) || parsed.claims.nonce !== nonce || typeof parsed.claims.sub !== "string" || typeof parsed.claims.exp !== "number" || parsed.claims.exp <= Math.floor(Date.now() / 1000)) throw new Error("invalid JWT claims");
@@ -116,7 +130,13 @@ export async function callbackVoidId(request: Request, env: Env) {
   // Consume before exchanging the code: callback replay and concurrent callbacks cannot reuse the transaction.
   const consumed = await env.DB.prepare("DELETE FROM oidc_transactions WHERE id=?1 AND state_hash=?2").bind(tx.id, await hashToken(state)).run();
   if (!consumed.meta?.changes) throw error("VoidID authorization has already been used; sign in again", 400, "VOIDID_REPLAY");
-  const tokenResponse = await fetch(meta.token_endpoint, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: tx.redirect_uri, client_id: env.VOIDID_CLIENT_ID!.trim(), client_secret: env.VOIDID_CLIENT_SECRET!, code_verifier: tx.code_verifier }).toString(), redirect: "error", signal: AbortSignal.timeout(5000) });
+  const tokenResponse = await fetch(meta.token_endpoint, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json", authorization: basicClientAuthorization(env.VOIDID_CLIENT_ID!.trim(), env.VOIDID_CLIENT_SECRET!) },
+    body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: tx.redirect_uri, code_verifier: tx.code_verifier }).toString(),
+    redirect: "error",
+    signal: AbortSignal.timeout(5000),
+  });
   if (!tokenResponse.ok) throw error("VoidID credentials were rejected; use SparkCall login instead", 401, "VOIDID_TOKEN_INVALID");
   const tokens = await tokenResponse.json() as { id_token?: string; access_token?: string };
   if (!tokens.id_token || !tokens.access_token) throw error("VoidID token response is incomplete", 401, "VOIDID_TOKEN_INVALID");
@@ -124,7 +144,11 @@ export async function callbackVoidId(request: Request, env: Env) {
   if (!sub) throw error("VoidID subject is missing", 401, "VOIDID_IDENTITY_INVALID");
   await verifyUserInfo(tokens.access_token, meta, sub);
   const user = await env.DB.prepare("SELECT u.* FROM oidc_identities i JOIN users u ON u.id=i.user_id WHERE i.issuer=?1 AND i.subject=?2").bind(ISSUER, sub).first<any>();
-  if (user) { const headers = pendingHeaders("/dashboard"); await appendSessionCookieIfNeeded(request, env, user.id, headers); return new Response(null, { status: 302, headers }); }
+  if (user) {
+    const current = await authenticate(request, env);
+    if (current && current.id !== user.id) throw error("Sign out of the current SparkCall account before using this VoidID identity", 409, "VOIDID_SESSION_MISMATCH");
+    const headers = pendingHeaders("/dashboard"); await appendSessionCookieIfNeeded(request, env, user.id, headers); return new Response(null, { status: 302, headers });
+  }
   const pending = newToken();
   await env.DB.prepare("INSERT INTO oidc_pending_bindings(id,issuer,subject,browser_hash,pending_hash,status,expires_at,created_at) VALUES(?1,?2,?3,?4,?5,'pending',datetime('now','+10 minutes'),?6)")
     .bind(id(), ISSUER, sub, tx.browser_hash, await hashToken(pending), now()).run();
@@ -139,22 +163,34 @@ async function getPending(request: Request, env: Env) {
 }
 export async function reauthenticateVoidIdBinding(request: Request, env: Env) {
   const row = await getPending(request, env); const input = await request.json() as Record<string, unknown>; const username = typeof input.username === "string" ? input.username : ""; const password = typeof input.password === "string" ? input.password : "";
+  if (row.status !== "pending") throw error("This binding was already re-authenticated; confirm or cancel it", 409, "VOIDID_REAUTH_ALREADY_COMPLETED");
+  const ip = request.headers.get("CF-Connecting-IP") || "unknown";
+  if (!await rateLimit(env, `login-ip:${ip}`, 40, 900) || !await rateLimit(env, `login:${ip}:${username.toLowerCase()}`, 10, 900)) throw error("Too many authentication attempts", 429, "RATE_LIMITED");
+  if (username.length > 32 || password.length < 1 || password.length > 200) throw error("Fresh SparkCall authentication failed", 401, "VOIDID_REAUTH_REQUIRED");
   const user = await env.DB.prepare("SELECT * FROM users WHERE username=?1 COLLATE NOCASE AND is_temporary=0").bind(username).first<any>();
   if (!user || !user.password_hash || !(await verifyPassword(password, user.password_hash))) throw error("Fresh SparkCall authentication failed", 401, "VOIDID_REAUTH_REQUIRED");
-  await env.DB.prepare("UPDATE oidc_pending_bindings SET user_id=?1,status='reauthenticated',reauthenticated_at=?2,reauth_expires_at=datetime('now','+5 minutes') WHERE id=?3 AND status IN ('pending','reauthenticated')").bind(user.id, now(), row.id).run();
+  const updated = await env.DB.prepare("UPDATE oidc_pending_bindings SET user_id=?1,status='reauthenticated',reauthenticated_at=?2,reauth_expires_at=datetime('now','+5 minutes') WHERE id=?3 AND status='pending'").bind(user.id, now(), row.id).run();
+  if (!updated.meta?.changes) throw error("This binding was already re-authenticated; confirm or cancel it", 409, "VOIDID_REAUTH_ALREADY_COMPLETED");
   return new Response(JSON.stringify({ ok: true, user: { username: user.username, displayName: user.display_name } }), { headers: { "content-type": "application/json", "cache-control": "no-store" } });
 }
 export async function confirmVoidIdBinding(request: Request, env: Env) {
   const row = await getPending(request, env);
   if (row.status !== "reauthenticated" || !row.user_id || !row.reauth_expires_at || Date.parse(row.reauth_expires_at.replace(" ", "T") + "Z") <= Date.now()) throw error("Fresh SparkCall authentication is required before confirming", 401, "VOIDID_REAUTH_REQUIRED");
+  const current = await authenticate(request, env);
+  if (current && current.id !== row.user_id) throw error("Sign out of the current SparkCall account before confirming this binding", 409, "VOIDID_SESSION_MISMATCH");
   const existing = await env.DB.prepare("SELECT user_id FROM oidc_identities WHERE issuer=?1 AND subject=?2").bind(row.issuer, row.subject).first<{ user_id: string }>();
   if (existing && existing.user_id !== row.user_id) throw error("This VoidID identity is already bound to another account", 409, "VOIDID_IDENTITY_TAKEN");
   try {
-    await env.DB.batch([
-      env.DB.prepare("INSERT INTO oidc_identities(issuer,subject,user_id,created_at) SELECT ?1,?2,?3,?4 WHERE NOT EXISTS (SELECT 1 FROM oidc_identities WHERE issuer=?1 AND subject=?2) AND NOT EXISTS (SELECT 1 FROM oidc_identities WHERE issuer=?1 AND user_id=?3)").bind(row.issuer, row.subject, row.user_id, now()),
-      env.DB.prepare("UPDATE oidc_pending_bindings SET status='consumed',consumed_at=?1 WHERE id=?2 AND status='reauthenticated' AND user_id=?3 AND NOT EXISTS (SELECT 1 FROM oidc_identities WHERE issuer=?4 AND subject=?5 AND user_id<>?3) AND EXISTS (SELECT 1 FROM oidc_identities WHERE issuer=?4 AND subject=?5 AND user_id=?3)").bind(now(), row.id, row.user_id, row.issuer, row.subject),
+    const timestamp = now();
+    const results = await env.DB.batch([
+      env.DB.prepare("UPDATE oidc_pending_bindings SET status='consumed',consumed_at=?1 WHERE id=?2 AND status='reauthenticated' AND user_id=?3 AND julianday(reauth_expires_at)>julianday('now') AND NOT EXISTS (SELECT 1 FROM oidc_identities WHERE issuer=?4 AND subject=?5 AND user_id<>?3) AND NOT EXISTS (SELECT 1 FROM oidc_identities WHERE issuer=?4 AND user_id=?3 AND subject<>?5)").bind(timestamp, row.id, row.user_id, row.issuer, row.subject),
+      env.DB.prepare("INSERT INTO oidc_identities(issuer,subject,user_id,created_at) SELECT ?1,?2,?3,?4 WHERE EXISTS (SELECT 1 FROM oidc_pending_bindings WHERE id=?5 AND status='consumed' AND user_id=?3 AND consumed_at=?4) AND NOT EXISTS (SELECT 1 FROM oidc_identities WHERE issuer=?1 AND user_id=?3 AND subject<>?2) AND NOT EXISTS (SELECT 1 FROM oidc_identities WHERE issuer=?1 AND subject=?2 AND user_id<>?3)").bind(row.issuer, row.subject, row.user_id, timestamp, row.id),
     ]);
+    const consumed = results[0] as { meta?: { changes?: number } } | undefined;
+    if (!consumed?.meta?.changes) throw error("VoidID binding was already completed or conflicted; nothing was changed", 409, "VOIDID_BINDING_CONFLICT");
   } catch { throw error("VoidID binding conflicted with another account; nothing was changed", 409, "VOIDID_BINDING_CONFLICT"); }
+  const bound = await env.DB.prepare("SELECT user_id FROM oidc_identities WHERE issuer=?1 AND subject=?2").bind(row.issuer, row.subject).first<{ user_id: string }>();
+  if (!bound || bound.user_id !== row.user_id) throw error("VoidID binding conflicted with another account; nothing was changed", 409, "VOIDID_BINDING_CONFLICT");
   const user = await env.DB.prepare("SELECT * FROM users WHERE id=?1").bind(row.user_id).first<any>();
   if (!user) throw error("SparkCall account no longer exists", 409, "VOIDID_BINDING_CONFLICT");
   const headers = pendingHeaders("/dashboard"); await appendSessionCookieIfNeeded(request, env, user.id, headers); return new Response(null, { status: 302, headers });
