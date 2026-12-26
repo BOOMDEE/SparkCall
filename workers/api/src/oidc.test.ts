@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
-import { appendSessionCookieIfNeeded, confirmVoidIdBinding, reauthenticateVoidIdBinding, startVoidId, verifyUserInfoSubject, voidIdAvailable } from "./oidc";
+import { appendSessionCookieIfNeeded, callbackVoidId, confirmVoidIdBinding, reauthenticateVoidIdBinding, startVoidId, verifyUserInfoSubject, voidIdAvailable } from "./oidc";
+import { hashToken } from "./auth";
 
 function db() {
   const run = vi.fn(async () => ({ success: true, meta: { changes: 1 } }));
@@ -9,7 +10,10 @@ function db() {
 const env = () => ({ ...db(), VOIDID_ENABLED: "true", VOIDID_CLIENT_ID: "client-test", VOIDID_CLIENT_SECRET: "server-only-secret", VOIDID_REDIRECT_URI: "https://call.boomdee.dpdns.org/api/auth/voidid/callback" });
 
 describe("VoidID OIDC authorization-code + PKCE", () => {
-  beforeEach(() => vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ issuer: "https://account.boomdee.dpdns.org/api/auth", authorization_endpoint: "https://account.boomdee.dpdns.org/api/auth/authorize", token_endpoint: "https://account.boomdee.dpdns.org/api/auth/token", jwks_uri: "https://account.boomdee.dpdns.org/api/auth/jwks" }), { headers: { "content-type": "application/json" } }))));
+  const metadata = { issuer: "https://account.boomdee.dpdns.org/api/auth", authorization_endpoint: "https://account.boomdee.dpdns.org/api/auth/authorize", token_endpoint: "https://account.boomdee.dpdns.org/api/auth/token", userinfo_endpoint: "https://account.boomdee.dpdns.org/api/auth/userinfo", jwks_uri: "https://account.boomdee.dpdns.org/api/auth/jwks" };
+  beforeEach(() => vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => String(input).endsWith("/api/health")
+    ? new Response(JSON.stringify({ ok: true, service: "VoidNexus" }), { headers: { "content-type": "application/json" } })
+    : new Response(JSON.stringify(metadata), { headers: { "content-type": "application/json" } }))));
   afterEach(() => vi.unstubAllGlobals());
   it("discovers the issuer and sends state, nonce, and S256 PKCE without exposing the secret", async () => {
     const response = await startVoidId(new Request("https://call.example/api/auth/voidid/start"), env());
@@ -27,6 +31,39 @@ describe("VoidID OIDC authorization-code + PKCE", () => {
   });
   it("does not start when the server-only client secret is absent", async () => {
     await expect(startVoidId(new Request("https://call.example/api/auth/voidid/start"), { ...env(), VOIDID_CLIENT_SECRET: "" })).rejects.toBeInstanceOf(Response);
+  });
+  it("requires a healthy provider even when /start is requested directly", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => String(input).endsWith("/api/health")
+      ? new Response(JSON.stringify({ ok: false, service: "VoidNexus" }), { headers: { "content-type": "application/json" } })
+      : new Response(JSON.stringify(metadata), { headers: { "content-type": "application/json" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const environment = env();
+    await expect(startVoidId(new Request("https://call.example/api/auth/voidid/start"), environment)).rejects.toBeInstanceOf(Response);
+    expect(environment.DB.prepare).not.toHaveBeenCalled();
+  });
+  it("rejects discovery endpoints outside the trusted issuer before starting an OIDC transaction", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => String(input).endsWith("/api/health")
+      ? new Response(JSON.stringify({ ok: true, service: "VoidNexus" }), { headers: { "content-type": "application/json" } })
+      : new Response(JSON.stringify({ ...metadata, token_endpoint: "https://attacker.example/token" }), { headers: { "content-type": "application/json" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const environment = env();
+    await expect(startVoidId(new Request("https://call.example/api/auth/voidid/start"), environment)).rejects.toBeInstanceOf(Response);
+    expect(environment.DB.prepare).not.toHaveBeenCalled();
+  });
+  it("does not consume or exchange a callback when the provider health check fails", async () => {
+    const state = "valid-callback-state";
+    const pendingTransaction = { id: "transaction-1", nonce: "nonce", code_verifier: "verifier", browser_hash: await hashToken(state), redirect_uri: "https://call.boomdee.dpdns.org/api/auth/voidid/callback" };
+    const first = vi.fn().mockResolvedValue(pendingTransaction);
+    const run = vi.fn().mockResolvedValue({ success: true, meta: { changes: 1 } });
+    const DB = { prepare: vi.fn(() => ({ bind: vi.fn(() => ({ first, run })) })) };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => String(input).endsWith("/api/health")
+      ? new Response(JSON.stringify({ ok: false, service: "VoidNexus" }), { headers: { "content-type": "application/json" } })
+      : new Response(JSON.stringify(metadata), { headers: { "content-type": "application/json" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const request = new Request(`https://call.example/api/auth/voidid/callback?code=auth-code&state=${state}`, { headers: { Cookie: `sc_oidc_tx=${state}` } });
+    await expect(callbackVoidId(request, { ...env(), DB } as any)).rejects.toBeInstanceOf(Response);
+    expect(run).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it("requires userinfo to return the same immutable subject as the ID token", () => {
@@ -54,6 +91,7 @@ describe("VoidID availability gate", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock.mock.calls.map(([input]) => String(input))).toContain("https://account.boomdee.dpdns.org/api/health");
     expect(fetchMock.mock.calls.every(([, init]) => init?.signal instanceof AbortSignal)).toBe(true);
+    expect(fetchMock.mock.calls.every(([, init]) => init?.redirect === "error")).toBe(true);
   });
   it("fails closed when health or discovery fails or advertises another origin", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => String(input).endsWith("/api/health")

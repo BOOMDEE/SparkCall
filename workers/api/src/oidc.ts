@@ -11,40 +11,42 @@ type Discovery = { authorization_endpoint: string; token_endpoint: string; useri
 function configured(env: Env) { return env.VOIDID_ENABLED === "true" && !!env.VOIDID_CLIENT_ID?.trim() && !!env.VOIDID_CLIENT_SECRET?.trim() && !!env.VOIDID_REDIRECT_URI?.trim(); }
 function trustedEndpoint(value: unknown) {
   if (typeof value !== "string") return false;
-  try { const endpoint = new URL(value); return endpoint.protocol === "https:" && endpoint.origin === new URL(ISSUER).origin; } catch { return false; }
+  try {
+    const endpoint = new URL(value);
+    return endpoint.protocol === "https:" && endpoint.origin === new URL(ISSUER).origin && !endpoint.username && !endpoint.password && !endpoint.hash;
+  } catch { return false; }
+}
+async function serviceHealthy() {
+  try {
+    const response = await fetch(HEALTH_URL, { headers: { accept: "application/json" }, redirect: "error", signal: AbortSignal.timeout(5000) });
+    if (!response.ok) return false;
+    const health = await response.json() as { ok?: unknown; service?: unknown };
+    return health.ok === true && health.service === "VoidNexus";
+  } catch { return false; }
+}
+async function discovery(): Promise<Discovery> {
+  const response = await fetch(`${ISSUER}/.well-known/openid-configuration`, { headers: { accept: "application/json" }, redirect: "error", signal: AbortSignal.timeout(5000) });
+  if (!response.ok) throw error("VoidID discovery is unavailable; use SparkCall login instead", 503, "VOIDID_UNAVAILABLE");
+  const value = await response.json() as Partial<Discovery>;
+  if (value.issuer !== ISSUER || !trustedEndpoint(value.authorization_endpoint) || !trustedEndpoint(value.token_endpoint)
+    || !trustedEndpoint(value.userinfo_endpoint) || !trustedEndpoint(value.jwks_uri)) {
+    throw error("VoidID issuer configuration is invalid", 503, "VOIDID_UNAVAILABLE");
+  }
+  return value as Discovery;
+}
+async function readyDiscovery(env: Env): Promise<Discovery> {
+  if (!configured(env)) throw error("VoidID is not configured; use SparkCall login instead", 503, "VOIDID_UNAVAILABLE");
+  const [healthy, metadata] = await Promise.all([serviceHealthy(), discovery()]);
+  if (!healthy) throw error("VoidID is unavailable; use SparkCall login instead", 503, "VOIDID_UNAVAILABLE");
+  return metadata;
 }
 /** Server-side readiness probe; the browser only calls SparkCall's same-origin /api/config. */
 export async function voidIdAvailable(env: Env): Promise<boolean> {
   if (!configured(env)) return false;
-  try {
-    const [healthResponse, discoveryResponse] = await Promise.all([
-      fetch(HEALTH_URL, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(5000) }),
-      fetch(`${ISSUER}/.well-known/openid-configuration`, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(5000) }),
-    ]);
-    if (!healthResponse.ok || !discoveryResponse.ok) return false;
-    const [health, metadata] = await Promise.all([
-      healthResponse.json() as Promise<{ ok?: unknown; service?: unknown }>,
-      discoveryResponse.json() as Promise<Partial<Discovery>>,
-    ]);
-    return health.ok === true && health.service === "VoidNexus"
-      && metadata.issuer === ISSUER
-      && trustedEndpoint(metadata.authorization_endpoint)
-      && trustedEndpoint(metadata.token_endpoint)
-      && trustedEndpoint(metadata.userinfo_endpoint)
-      && trustedEndpoint(metadata.jwks_uri);
-  } catch {
-    return false;
-  }
+  try { await readyDiscovery(env); return true; } catch { return false; }
 }
 function b64(value: ArrayBuffer | Uint8Array) { return base64url(value instanceof Uint8Array ? value : new Uint8Array(value)); }
 async function sha(value: string) { return b64(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))); }
-async function discovery(): Promise<Discovery> {
-  const response = await fetch(`${ISSUER}/.well-known/openid-configuration`, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(5000) });
-  if (!response.ok) throw error("VoidID discovery is unavailable; use SparkCall login instead", 503, "VOIDID_UNAVAILABLE");
-  const value = await response.json() as Partial<Discovery>;
-  if (value.issuer !== ISSUER || !value.authorization_endpoint || !value.token_endpoint) throw error("VoidID issuer configuration is invalid", 503, "VOIDID_UNAVAILABLE");
-  return value as Discovery;
-}
 function cookie(name: string, value: string, maxAge: number) { return `${name}=${encodeURIComponent(value)}; Max-Age=${maxAge}; Path=/api/auth/voidid; HttpOnly; Secure; SameSite=Lax`; }
 function clearCookies() { return [cookie(TX_COOKIE, "", 0), cookie(PENDING_COOKIE, "", 0)]; }
 function requestCookie(request: Request, name: string) {
@@ -63,8 +65,7 @@ export async function appendSessionCookieIfNeeded(request: Request, env: Env, us
   headers.append("set-cookie", sessionCookie(session.token, session.ttl));
 }
 export async function startVoidId(request: Request, env: Env) {
-  if (!configured(env)) throw error("VoidID is not configured; use SparkCall login instead", 503, "VOIDID_UNAVAILABLE");
-  const meta = await discovery();
+  const meta = await readyDiscovery(env);
   const state = b64(bytes(32)); const nonce = b64(bytes(32)); const verifier = b64(bytes(32));
   await env.DB.prepare("INSERT INTO oidc_transactions(id,state_hash,nonce,code_verifier,browser_hash,redirect_uri,expires_at,created_at) VALUES(?1,?2,?3,?4,?5,?6,datetime('now','+10 minutes'),?7)")
     .bind(id(), await hashToken(state), nonce, verifier, await hashToken(state), env.VOIDID_REDIRECT_URI!.trim(), now()).run();
@@ -75,7 +76,7 @@ export async function startVoidId(request: Request, env: Env) {
 function jwtParts(token: string) { const parts = token.split("."); if (parts.length !== 3) throw new Error("malformed JWT"); const decode = (part: string) => JSON.parse(atob(part.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(part.length / 4) * 4, "="))) as Record<string, unknown>; return { header: decode(parts[0]!), claims: decode(parts[1]!), signing: `${parts[0]}.${parts[1]}`, signature: parts[2]! }; }
 async function verifyIdToken(token: string, meta: Discovery, env: Env, nonce: string) {
   if (!meta.jwks_uri) throw new Error("jwks unavailable");
-  const parsed = jwtParts(token); const jwks = await (await fetch(meta.jwks_uri, { signal: AbortSignal.timeout(5000) })).json() as { keys?: JsonWebKey[] };
+  const parsed = jwtParts(token); const jwks = await (await fetch(meta.jwks_uri, { redirect: "error", signal: AbortSignal.timeout(5000) })).json() as { keys?: JsonWebKey[] };
   const jwk = jwks.keys?.find((key) => (key as JsonWebKey & { kid?: string }).kid === parsed.header.kid);
   if (!jwk || parsed.header.alg !== "RS256") throw new Error("untrusted JWT key");
   const key = await crypto.subtle.importKey("jwk", jwk, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);
@@ -98,6 +99,7 @@ async function verifyUserInfo(accessToken: string, meta: Discovery, expectedSubj
   if (!meta.userinfo_endpoint) throw new Error("userinfo unavailable");
   const response = await fetch(meta.userinfo_endpoint, {
     headers: { accept: "application/json", authorization: `Bearer ${accessToken}` },
+    redirect: "error",
     signal: AbortSignal.timeout(5000),
   });
   if (!response.ok) throw new Error("userinfo request failed");
@@ -110,10 +112,11 @@ export async function callbackVoidId(request: Request, env: Env) {
   if (!code) throw error("VoidID authorization code is missing", 400, "VOIDID_CODE_INVALID");
   const tx = await env.DB.prepare("SELECT id,nonce,code_verifier,browser_hash,redirect_uri FROM oidc_transactions WHERE state_hash=?1 AND julianday(expires_at)>julianday('now')").bind(await hashToken(state)).first<{id:string;nonce:string;code_verifier:string;browser_hash:string;redirect_uri:string}>();
   if (!tx || tx.browser_hash !== await hashToken(supplied)) throw error("VoidID authorization has expired; sign in again", 400, "VOIDID_STATE_INVALID");
+  const meta = await readyDiscovery(env);
   // Consume before exchanging the code: callback replay and concurrent callbacks cannot reuse the transaction.
   const consumed = await env.DB.prepare("DELETE FROM oidc_transactions WHERE id=?1 AND state_hash=?2").bind(tx.id, await hashToken(state)).run();
   if (!consumed.meta?.changes) throw error("VoidID authorization has already been used; sign in again", 400, "VOIDID_REPLAY");
-  const meta = await discovery(); const tokenResponse = await fetch(meta.token_endpoint, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: tx.redirect_uri, client_id: env.VOIDID_CLIENT_ID!.trim(), client_secret: env.VOIDID_CLIENT_SECRET!, code_verifier: tx.code_verifier }).toString(), signal: AbortSignal.timeout(5000) });
+  const tokenResponse = await fetch(meta.token_endpoint, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: tx.redirect_uri, client_id: env.VOIDID_CLIENT_ID!.trim(), client_secret: env.VOIDID_CLIENT_SECRET!, code_verifier: tx.code_verifier }).toString(), redirect: "error", signal: AbortSignal.timeout(5000) });
   if (!tokenResponse.ok) throw error("VoidID credentials were rejected; use SparkCall login instead", 401, "VOIDID_TOKEN_INVALID");
   const tokens = await tokenResponse.json() as { id_token?: string; access_token?: string };
   if (!tokens.id_token || !tokens.access_token) throw error("VoidID token response is incomplete", 401, "VOIDID_TOKEN_INVALID");
