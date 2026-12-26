@@ -1,12 +1,13 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { ArrowLeft, ArrowRight } from "lucide-react";
+import { ArrowLeft, ArrowRight, KeyRound, ShieldCheck } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { api, type Me } from "../lib/api";
 import { LanguageSwitcher } from "../components/LanguageSwitcher";
 import { BrandLink } from "../components/BrandLink";
 import { SiteFooter } from "../components/SiteFooter";
 import { Button, Field, Notice } from "../components/ui";
+import { ThreeUiGradientPillButton } from "../components/ThreeUiGradientPillButton";
 import { SkipLink } from "../components/common";
 import { useSiteConfiguration } from "../contexts/SiteConfiguration";
 
@@ -23,6 +24,10 @@ export default function AuthPage({ mode }: { mode: "login" | "register" }) {
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [oidcBusy, setOidcBusy] = useState(false);
+  const bindingMode = params.get("oidc_binding") === "1";
+  const [bindingConfirmed, setBindingConfirmed] = useState(false);
+  useEffect(() => { const message = params.get("oidc_error"); if (message) setError(message); }, [location.search]);
   const isLogin = mode === "login";
   const copy = isLogin ? "login" : "register";
 
@@ -31,6 +36,12 @@ export default function AuthPage({ mode }: { mode: "login" | "register" }) {
     setBusy(true);
     setError(null);
     try {
+      if (bindingMode && !bindingConfirmed) {
+        await api("/api/auth/voidid/binding/reauth", { method: "POST", body: JSON.stringify({ username, password }) });
+        setBindingConfirmed(true);
+        setBusy(false);
+        return;
+      }
       await api<Me>(`/api/auth/${mode}`, {
         method: "POST",
         body: JSON.stringify({ username, password, ...(isLogin ? {} : { displayName: displayName || username }) }),
@@ -43,6 +54,18 @@ export default function AuthPage({ mode }: { mode: "login" | "register" }) {
       }));
       setBusy(false);
     }
+  }
+
+  async function confirmBinding() {
+    setBusy(true); setError(null);
+    try { await api("/api/auth/voidid/binding/confirm", { method: "POST", body: "{}" }); navigate("/dashboard", { replace: true }); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : t("errors.unknown")); setBusy(false); }
+  }
+
+  async function cancelBinding() {
+    setBusy(true);
+    try { await api("/api/auth/voidid/binding/cancel", { method: "POST", body: "{}" }); navigate("/login", { replace: true }); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : t("errors.unknown")); setBusy(false); }
   }
 
   return (
@@ -66,13 +89,27 @@ export default function AuthPage({ mode }: { mode: "login" | "register" }) {
               <span aria-hidden="true" className="h-px w-6 bg-neutral-400 dark:bg-neutral-600" />
               {t("eyebrow")}
             </p>
-            <h1 className="sc-auth-title mt-5 text-3xl font-semibold tracking-[-0.04em] sm:text-4xl">{t(`${copy}.title`)}</h1>
-            <p className="mt-3 max-w-md text-sm leading-6 text-neutral-500 dark:text-neutral-400">{t(`${copy}.detail`)}</p>
+            <div className="mt-5 flex items-start gap-3">
+              <span className="mt-1 grid h-9 w-9 shrink-0 place-items-center rounded-full bg-neutral-950 text-white dark:bg-white dark:text-black" aria-hidden="true"><KeyRound size={17} /></span>
+              <div><h1 className="sc-auth-title text-3xl font-semibold tracking-[-0.04em] sm:text-4xl">{t(`${copy}.title`)}</h1>
+              <p className="mt-3 max-w-md text-sm leading-6 text-neutral-500 dark:text-neutral-400">{t(`${copy}.detail`)}</p></div>
+            </div>
 
-            <section className="sc-auth-card mt-8 rounded-md border border-neutral-200 p-5 dark:border-neutral-800 sm:p-6" aria-labelledby="auth-form-title">
+            {siteConfiguration.voidid.enabled && <section className="mt-8 border border-neutral-200 bg-neutral-50/70 p-5 dark:border-neutral-800 dark:bg-neutral-950/70 sm:p-6" aria-labelledby="voidid-title">
+              <div className="flex items-start gap-3">
+                <ShieldCheck className="mt-0.5 shrink-0 text-neutral-500" size={18} aria-hidden="true" />
+                <div className="min-w-0"><p className="text-[11px] font-medium uppercase tracking-[0.16em] text-neutral-500">{t("voidid.eyebrow")}</p><h2 id="voidid-title" className="mt-1 text-sm font-semibold">{t("voidid.title")}</h2><p className="mt-2 text-sm leading-6 text-neutral-500 dark:text-neutral-400">{t("voidid.detail")}</p>
+                  <p className="mt-3 text-xs text-neutral-500" role="status">{siteConfiguration.voidid.enabled ? t("voidid.configured") : t("voidid.notConfigured")}</p>
+                  {siteConfiguration.voidid.enabled ? <Button type="button" variant="secondary" disabled={oidcBusy} className="mt-4" onClick={() => { setOidcBusy(true); window.location.assign("/api/auth/voidid/start"); }}>{oidcBusy ? t("actions.waiting") : t("voidid.submit")}</Button> : null}
+                </div>
+              </div>
+            </section>}
+
+            <section className="sc-auth-card mt-5 rounded-md border border-neutral-200 p-5 dark:border-neutral-800 sm:p-6" aria-labelledby="auth-form-title">
               <h2 id="auth-form-title" className="sr-only">{t(`${copy}.title`)}</h2>
               {error && <div className="mb-5"><Notice>{error}</Notice></div>}
-              <form onSubmit={(event) => void submit(event)} className="space-y-4">
+              {bindingMode && <div className="mb-5 border border-amber-300 bg-amber-50 p-4 text-sm leading-6 text-amber-950 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-100"><strong>{t("binding.title")}</strong><p className="mt-1">{t(bindingConfirmed ? "binding.confirmDetail" : "binding.reauthDetail")}</p></div>}
+              {!bindingConfirmed && <form onSubmit={(event) => void submit(event)} className="space-y-4">
                 <Field
                   label={t("fields.username")}
                   aria-label={t("fields.username")}
@@ -110,11 +147,11 @@ export default function AuthPage({ mode }: { mode: "login" | "register" }) {
                   onChange={(event) => setPassword(event.target.value)}
                 />
                 {!isLogin && <p id="password-hint" className="-mt-2 text-xs leading-5 text-neutral-500">{t("fields.passwordHint")}</p>}
-                <Button type="submit" disabled={busy} className="w-full">
+                <ThreeUiGradientPillButton type="submit" disabled={busy} className="w-full">
                   {busy ? t("actions.waiting") : t(`${copy}.submit`)}
-                  {!busy && <ArrowRight size={15} aria-hidden="true" />}
-                </Button>
-              </form>
+                </ThreeUiGradientPillButton>
+              </form>}
+              {bindingConfirmed && <div className="space-y-3"><Button type="button" disabled={busy} onClick={() => void confirmBinding()} className="w-full">{t("binding.confirm")}</Button><Button type="button" variant="secondary" disabled={busy} onClick={() => void cancelBinding()} className="w-full">{t("binding.cancel")}</Button></div>}
               <p className="mt-5 border-t border-neutral-200 pt-5 text-center text-sm text-neutral-500 dark:border-neutral-800">
                 {t(`${copy}.switchPrompt`)}{" "}
                 <Link className="font-medium text-neutral-950 underline underline-offset-4 hover:no-underline dark:text-white" to={isLogin ? "/register" : "/login"} aria-label={t(`${copy}.switchLabel`)}>

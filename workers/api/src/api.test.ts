@@ -164,6 +164,20 @@ describe("API preference and TURN regressions", () => {
     expect(JSON.stringify(allowed.body)).not.toContain(tokenSentinel);
   });
 
+  it("exposes VoidID only after complete configuration and server-side health/discovery success", async () => {
+    const configured = { ...preferenceEnv(), VOIDID_ENABLED: "true", VOIDID_CLIENT_ID: "client-test", VOIDID_CLIENT_SECRET: "server-secret", VOIDID_REDIRECT_URI: "https://example.test/api/auth/voidid/callback" };
+    const metadata = { issuer: "https://account.boomdee.dpdns.org/api/auth", authorization_endpoint: "https://account.boomdee.dpdns.org/api/auth/authorize", token_endpoint: "https://account.boomdee.dpdns.org/api/auth/token", userinfo_endpoint: "https://account.boomdee.dpdns.org/api/auth/userinfo", jwks_uri: "https://account.boomdee.dpdns.org/api/auth/jwks" };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => String(input).endsWith("/api/health")
+      ? new Response(JSON.stringify({ ok: true, service: "VoidNexus" }), { headers: { "content-type": "application/json" } })
+      : new Response(JSON.stringify(metadata), { headers: { "content-type": "application/json" } })));
+    const ready = await jsonResponse(await handleApi(request("/api/config"), configured));
+    expect(ready.body.voidid).toMatchObject({ enabled: true, clientId: "client-test", redirectUri: configured.VOIDID_REDIRECT_URI });
+
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("unavailable", { status: 503 })));
+    const unavailable = await jsonResponse(await handleApi(request("/api/config"), configured));
+    expect(unavailable.body.voidid).toMatchObject({ enabled: false, clientId: "", redirectUri: "" });
+  });
+
   it("commits administrator configuration and its audit row in the same D1 batch", async () => {
     const env = preferenceEnv();
     env.ADMIN_USER_IDS = user.id;

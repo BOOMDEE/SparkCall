@@ -128,6 +128,7 @@ export type SiteConfiguration = {
 export type PublicSiteConfiguration = Pick<SiteConfiguration, "branding"> & {
   usage: Pick<SiteConfiguration["usage"], "showPublicAggregate" | "allowUserBitrateSettings">;
   temporaryAccounts: Pick<SiteConfiguration["temporaryAccounts"], "enabled" | "lifetimeHours">;
+  voidid: { enabled: boolean; issuer: string; clientId: string; redirectUri: string; scopes: string };
 };
 
 export type PublicUsage = {

@@ -11,6 +11,13 @@ describe("site configuration", () => {
     expect(publicSiteConfiguration(DEFAULT_CONFIGURATION)).not.toHaveProperty("temporaryAccounts.monthlyTurnQuotaBytes");
     expect(publicSiteConfiguration(DEFAULT_CONFIGURATION)).not.toHaveProperty("usage.minimumAggregateUsers");
   });
+  it("requires complete configuration and a positive readiness result before exposing VoidID", () => {
+    const configured = { VOIDID_ENABLED: "true", VOIDID_CLIENT_ID: "client", VOIDID_CLIENT_SECRET: "server-secret", VOIDID_REDIRECT_URI: "https://call.example/api/auth/voidid/callback" };
+    expect(publicSiteConfiguration(DEFAULT_CONFIGURATION, configured).voidid).toMatchObject({ enabled: false, clientId: "", redirectUri: "" });
+    expect(publicSiteConfiguration(DEFAULT_CONFIGURATION, configured, false).voidid).toMatchObject({ enabled: false, clientId: "", redirectUri: "" });
+    expect(publicSiteConfiguration(DEFAULT_CONFIGURATION, configured, true).voidid).toMatchObject({ enabled: true, clientId: "client", redirectUri: configured.VOIDID_REDIRECT_URI });
+    expect(publicSiteConfiguration(DEFAULT_CONFIGURATION, { ...configured, VOIDID_CLIENT_SECRET: "" }, true).voidid.enabled).toBe(false);
+  });
 
   it("parses quoted Unicode scalars, booleans, numbers, nulls, and nested sections", () => {
     const parsed = parseConfigurationYaml('branding:\n  productName: "Call One"\n  footerBadge: "Design \u2764\ufe0f"\nusage:\n  showPublicAggregate: true\n  minimumAggregateUsers: 6\n  monthlyUserQuotaBytes: null\n');

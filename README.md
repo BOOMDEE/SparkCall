@@ -170,6 +170,8 @@ D1 迁移按顺序增量应用：
 | `0005_version_user_preferences.sql` | Versioned preference updates. / 带版本的偏好更新。 |
 | `0006_admin_configuration.sql` | Validated non-secret dynamic configuration overrides. / 经过校验的非秘密动态配置覆盖。 |
 | `0007_admin_user_controls.sql` | Per-user TURN limits and admin audit records. / 逐用户 TURN 限额与管理员审计记录。 |
+| `0008_oidc_identities.sql` | OIDC identities and authorization transactions. / OIDC 身份与授权事务。 |
+| `0009_oidc_pending_bindings.sql` | Short-lived browser-bound explicit VoidID bindings with fresh re-auth state. / 短时浏览器绑定、显式确认及重新认证状态。 |
 
 ```bash
 CI=1 npm run db:migrate:local

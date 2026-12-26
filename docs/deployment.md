@@ -22,6 +22,12 @@
 4. 在 GitHub Actions repository variables 中设置非敏感的 `D1_DATABASE_ID`、`SPARKCALL_HOSTNAME` 与 `ADMIN_USER_IDS`。正常发布要求 `ADMIN_USER_IDS`；仅一次性注册 bootstrap 可暂时留空。手动部署工作流会在临时 runner 中替换安全占位值；这些值不应写进 Git。
 5. `deploy.yml` 从 `CLOUDFLARE_ACCOUNT_ID` Actions secret 及 `ADMIN_USER_IDS` repository variable 注入非秘密 Worker variables；同一 account ID 也用于部署定位。仅当项目所有者批准并手动 dispatch `api-token` 模式时，才配置最小权限 `CLOUDFLARE_API_TOKEN` Actions secret；不要把 token 写入 YAML。
 
+### VoidID（可选增强身份）
+
+登录页始终保留 SparkCall 用户名/密码、注册和临时账号入口。VoidID 默认关闭，不是应用启动依赖；未配置或服务故障时不得阻止原登录。合约 issuer 为 `https://account.boomdee.dpdns.org/api/auth`，正式接入必须优先读取 live OpenID discovery，使用 authorization-code + PKCE S256、`openid profile email` scope，并对 redirect URI 做精确匹配。
+
+部署还需要仅存于 Worker Secret 的 `VOIDID_CLIENT_SECRET`。未映射的 `(issuer, sub)` 永远不会直接创建永久 SparkCall 用户：回调只创建 10 分钟、一次性且同时绑定 OIDC transaction 与浏览器 cookie 的 pending binding。用户必须重新输入已有永久 SparkCall 用户名和密码（不信任长期 session cookie），然后在明确确认页确认；确认以 D1 原子唯一性约束绑定到原 `user_id`，复用既有数据并创建该旧账号 session。不会读取或写入 VoidID profile，也绝不按 email 自动合并。取消、过期、state/nonce/PKCE/CSRF/replay、已占用 subject、账号已有不同 subject 和并发冲突均拒绝且不产生部分绑定。临时账号没有可验证的长期密码，当前路径明确拒绝临时账号绑定；先在现有临时会话中升级为永久账号，再重新启动 VoidID 流程，这是避免仅信任临时 cookie 的最小安全方案。
+
 TURN Analytics token 与 TURN key 是不同凭据。未配置 Analytics token 或 TURN key ID 时，通话服务仍可签发 TURN credentials，但项目级用量不可用；若配置了 TURN 执行限额，缺少可用采样时会 fail-open，仍允许新凭据并可能超额。平台总限额只过滤当前配置的 `TURN_KEY_ID`，不计同账号其他 TURN key；若其他应用共用此 key，其流量会一并计入。正常发布预检要求 Analytics Worker Secret 已存在；下面记录的一次性注册 bootstrap 是唯一例外。
 
 ## 一次性注册 bootstrap
@@ -81,3 +87,11 @@ npx wrangler deploy
 ## 回滚与数据库
 
 Worker 可回滚到先前版本，但不要回滚到不兼容当前 D1 schema 的旧代码。安全回滚顺序是先暂停后续发布、确认目标 Worker 版本与现有 schema 兼容，再回滚 Worker；不要反向删除已应用的 D1 migration。数据库 migration 是增量变更；发布前备份并采用向后兼容的 schema 变更。Durable Object class lifecycle 使用 declarative `exports`，不要把旧 `migrations` 数组混入当前 Worker 配置。
+
+### VoidID OIDC deployment checklist
+
+The exact callback path is `/api/auth/voidid/callback`. Set `VOIDID_ENABLED=true`, `VOIDID_CLIENT_ID`, server-only `VOIDID_CLIENT_SECRET`, and the exact `VOIDID_REDIRECT_URI` (including scheme, host, path, and any port) in Worker environment configuration. Register that exact URI in VoidID; do not put the client secret in Vite/static assets. The Worker fetches `/.well-known/openid-configuration` from `https://account.boomdee.dpdns.org/api/auth`, uses authorization-code + PKCE S256, validates state, nonce, issuer, audience, expiry, RS256 signature/JWKS, and userinfo, then creates the normal SparkCall HttpOnly session cookie.
+
+VoidID identities are mapped only by `(issuer, sub)` in `oidc_identities`. Email is never used to merge accounts. A first-time subject creates a short-lived browser/transaction-bound pending binding, not a permanent user. The user must fresh-authenticate an existing permanent account with its password and explicitly confirm; the original `user_id` and data are retained. Temporary accounts are rejected on this path because their expiring session cookie is not sufficient fresh re-auth; upgrade first, then restart the flow. Authorization denial, state/nonce/token/JWKS failures, expiry, replay, cancellation, subject/account uniqueness conflicts, and concurrent conflicts are hard errors with no partial binding. Discovery/network/configuration failures leave the original login, registration, and temporary-account flows available and show a clear fallback message.
+
+No live client credentials or registered callback are present in this repository, so end-to-end production sign-in remains pending VoidID administrator registration and deployment secret configuration. Mock OIDC tests cover PKCE/state/issuer+sub behavior; production JWKS and provider interoperability still require a configured client.

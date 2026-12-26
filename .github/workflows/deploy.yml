@@ -33,6 +33,7 @@ jobs:
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       AUTH_METHOD: ${{ inputs.auth_method }}
       BOOTSTRAP_REGISTRATION: ${{ inputs.bootstrap_registration }}
+      VOIDID_ENABLED: ${{ vars.VOIDID_ENABLED }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -48,6 +49,8 @@ jobs:
           D1_DATABASE_ID: ${{ vars.D1_DATABASE_ID }}
           SPARKCALL_HOSTNAME: ${{ vars.SPARKCALL_HOSTNAME }}
           ADMIN_USER_IDS: ${{ vars.ADMIN_USER_IDS }}
+          VOIDID_CLIENT_ID: ${{ vars.VOIDID_CLIENT_ID }}
+          VOIDID_REDIRECT_URI: ${{ vars.VOIDID_REDIRECT_URI }}
         run: |
           node - <<'NODE'
           const fs = require("node:fs");
@@ -91,7 +94,19 @@ jobs:
             if (!config.includes(placeholder)) throw new Error("Expected deployment placeholder is missing.");
             config = config.replaceAll(placeholder, value);
           }
-          fs.writeFileSync(path, config);
+          const parsed = JSON.parse(config);
+          const enabled = process.env.VOIDID_ENABLED === "true";
+          parsed.vars.VOIDID_ENABLED = enabled ? "true" : "false";
+          if (enabled) {
+            const clientId = (process.env.VOIDID_CLIENT_ID || "").trim();
+            const redirectUri = (process.env.VOIDID_REDIRECT_URI || "").trim();
+            if (!clientId || redirectUri !== `https://${hostname}/api/auth/voidid/callback`) {
+              throw new Error("Set VOIDID_CLIENT_ID and the exact HTTPS VOIDID_REDIRECT_URI for this SparkCall hostname.");
+            }
+            parsed.vars.VOIDID_CLIENT_ID = clientId;
+            parsed.vars.VOIDID_REDIRECT_URI = redirectUri;
+          }
+          fs.writeFileSync(path, JSON.stringify(parsed, null, 2) + "\n");
           NODE
       - name: Validate API token configuration
         if: ${{ inputs.auth_method == 'api-token' }}
@@ -113,6 +128,7 @@ jobs:
           npx wrangler secret list --name sparkcall --format json | node -e '
             const required = ["INTERNAL_SIGNALING_TOKEN", "TURN_KEY_ID", "TURN_API_TOKEN", "SPARKCALL_WEBHOOK_ENCRYPTION_KEY"];
             if (process.env.BOOTSTRAP_REGISTRATION !== "true") required.push("TURN_ANALYTICS_API_TOKEN");
+            if (process.env.VOIDID_ENABLED === "true") required.push("VOIDID_CLIENT_SECRET");
             let input = "";
             process.stdin.on("data", chunk => input += chunk);
             process.stdin.on("end", () => {
@@ -133,6 +149,7 @@ jobs:
           npx wrangler secret list --name sparkcall --format json | node -e '
             const required = ["INTERNAL_SIGNALING_TOKEN", "TURN_KEY_ID", "TURN_API_TOKEN", "SPARKCALL_WEBHOOK_ENCRYPTION_KEY"];
             if (process.env.BOOTSTRAP_REGISTRATION !== "true") required.push("TURN_ANALYTICS_API_TOKEN");
+            if (process.env.VOIDID_ENABLED === "true") required.push("VOIDID_CLIENT_SECRET");
             let input = "";
             process.stdin.on("data", chunk => input += chunk);
             process.stdin.on("end", () => {

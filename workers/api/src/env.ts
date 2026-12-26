@@ -46,4 +46,8 @@ export interface Env {
   TEMP_SESSION_TTL_SECONDS?: string;
   TURN_CREDENTIAL_TTL_SECONDS?: string;
   SPARKCALL_WEBHOOK_ENCRYPTION_KEY?: string;
+  VOIDID_ENABLED?: string;
+  VOIDID_CLIENT_ID?: string;
+  VOIDID_CLIENT_SECRET?: string;
+  VOIDID_REDIRECT_URI?: string;
 }
